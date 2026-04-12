@@ -8,6 +8,26 @@
 </head>
 <body>
   <div id="first-section" class="section section-one">
+    <div id="sim-layer" aria-hidden="true">
+      <svg id="terrain-svg" xmlns="http://www.w3.org/2000/svg" width="100%" height="100%">
+        <defs>
+          <linearGradient id="terrain-grad" x1="0" y1="0" x2="0" y2="1">
+            <stop offset="0%" stop-color="#1e3a5f" />
+            <stop offset="60%" stop-color="#142842" />
+            <stop offset="100%" stop-color="#0b1a2e" />
+          </linearGradient>
+        </defs>
+        <path id="terrain-fill" />
+        <path id="terrain-surface" />
+      </svg>
+
+      <div id="car" class="car">
+        <div class="car-body"></div>
+        <div class="wheel wheel-left"></div>
+        <div class="wheel wheel-right"></div>
+      </div>
+    </div>
+
     <h1>Hero + Skills Section</h1>
     <p>Add your hero content and skills here.</p>
   </div>
@@ -17,7 +37,6 @@
     <p>Add the next part of your site here.</p>
   </div>
 
-  <div id="mouse-cube" class="mouse-cube" aria-hidden="true"></div>
   <script src="script.js"></script>
 </body>
 </html>
