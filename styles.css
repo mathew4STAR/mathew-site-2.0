@@ -501,3 +501,61 @@ body {
   line-height: 1.6;
   color: rgba(255, 255, 255, 0.3);
 }
+
+/* ── Map Popup ── */
+
+#map-popup {
+  position: absolute;
+  z-index: 10;
+  transform: translate(-50%, -100%);
+  background: rgba(8, 12, 18, 0.92);
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  border-radius: 10px;
+  padding: 10px 12px 12px;
+  box-shadow: 0 6px 24px rgba(0,0,0,0.6);
+  display: none;
+  backdrop-filter: blur(8px);
+}
+
+#map-popup::after {
+  content: '';
+  position: absolute;
+  bottom: -6px;
+  left: 50%;
+  transform: translateX(-50%);
+  width: 0; height: 0;
+  border-left: 7px solid transparent;
+  border-right: 7px solid transparent;
+  border-top: 7px solid rgba(8, 12, 18, 0.92);
+}
+
+.map-popup-title {
+  margin: 0 0 6px;
+  font-size: 10px;
+  font-weight: 600;
+  color: rgba(255, 255, 255, 0.35);
+  letter-spacing: 1.5px;
+  text-transform: uppercase;
+  text-align: center;
+}
+
+.map-popup-row {
+  display: flex;
+  gap: 8px;
+  align-items: flex-start;
+}
+
+.map-popup-label {
+  margin: 0 0 3px;
+  font-size: 9px;
+  font-weight: 500;
+  color: rgba(255, 255, 255, 0.25);
+  letter-spacing: 1px;
+  text-transform: uppercase;
+}
+
+.map-popup-row canvas {
+  display: block;
+  border-radius: 4px;
+  border: 1px solid rgba(255, 255, 255, 0.06);
+}

@@ -351,169 +351,411 @@ function renderArm() {
 }
 
 /* ──────────────────────────────────────────────────────────────
- *  PART C  —  Top-Down Navigation Robot (LiDAR + VFH)
+ *  PART C  —  Navigation Robot (SLAM + A* + Pure Pursuit + VFH)
  * ────────────────────────────────────────────────────────────── */
 const navSection = document.getElementById('nav-section');
-const navCanvas  = document.getElementById('nav-canvas');
+const navCanvas = document.getElementById('nav-canvas');
 const navRobotEl = document.getElementById('nav-robot');
-const navCtx     = navCanvas.getContext('2d');
+const navCtx = navCanvas.getContext('2d');
 
-// Configuration
-const LIDAR_RAYS    = 72;       // every 5°
-const LIDAR_RANGE   = 250;      // px max detection
-const ROBOT_R       = 14;       // collision radius
-const OBS_PAD       = 12;       // extra padding around obstacle rects
-const NAV_MAX_SPEED = 160;      // px/s
-const REPEL_DIST    = 80;       // start repelling within this distance
-const REPEL_K       = 3.0;      // gentle repulsion strength per ray
+// ── LiDAR configuration ──
+const LIDAR_RAYS = 72;
+const LIDAR_RANGE = 250;
+const ROBOT_R = 14;
+const OBS_PAD = 12;
+const NAV_MAX_SPEED = 160;
 
-// State
+// ── Costmap configuration ──
+const GRID_COLS = 24;            // fixed cell count (cell size scales with section)
+const GRID_ROWS = 16;
+let cellW = 0, cellH = 0;
+const globalCostmap = new Uint8Array(GRID_COLS * GRID_ROWS);  // 0=free → 100=occupied
+
+const LOCAL_GRID = 10;          // 10×10 local grid
+const LOCAL_RANGE = 120;         // px radius around robot
+const localCostmap = new Uint8Array(LOCAL_GRID * LOCAL_GRID);
+
+// ── A* pathfinding ──
+let globalPath = [];             // [{x,y}, ...] in world coords
+let lastPathTime = 0;
+const PATH_INTERVAL = 250;       // replan every 250ms
+
+// ── Pure Pursuit ──
+const LOOKAHEAD = 80;            // px lookahead on path
+
+// ── VFH (local planner) ──
+const REPEL_DIST = 80;
+const REPEL_K = 3.0;
+
+// ── Robot state ──
 const navBot = { x: 60, y: 60, angle: 0, vx: 0, vy: 0 };
 let navW = 0, navH = 0, navRect = null;
 let navCursorX = 0, navCursorY = 0;
-let navObstacles = [];   // cached {minX, minY, maxX, maxY}
+let navObstacles = [];
 
+// ── Map popup ──
+let mapPopupOpen = false;
+const mapPopupEl = document.createElement('div');
+mapPopupEl.id = 'map-popup';
+mapPopupEl.innerHTML = `
+  <p class="map-popup-title">SLAM Map</p>
+  <div class="map-popup-row">
+    <div>
+      <p class="map-popup-label">Global</p>
+      <canvas id="map-global-canvas"></canvas>
+    </div>
+    <div>
+      <p class="map-popup-label">Local</p>
+      <canvas id="map-local-canvas"></canvas>
+    </div>
+  </div>`;
+navSection.appendChild(mapPopupEl);
+
+const MAP_SCALE = 8;
+const mapGlobalCanvas = document.getElementById('map-global-canvas');
+const mapLocalCanvas = document.getElementById('map-local-canvas');
+mapGlobalCanvas.width = GRID_COLS * MAP_SCALE;
+mapGlobalCanvas.height = GRID_ROWS * MAP_SCALE;
+mapLocalCanvas.width = LOCAL_GRID * MAP_SCALE;
+mapLocalCanvas.height = LOCAL_GRID * MAP_SCALE;
+const mapGlobalCtx = mapGlobalCanvas.getContext('2d');
+const mapLocalCtx = mapLocalCanvas.getContext('2d');
+
+function toggleMapPopup() {
+  mapPopupOpen = !mapPopupOpen;
+  mapPopupEl.style.display = mapPopupOpen ? 'block' : 'none';
+}
+
+/* ── MinHeap (for A*) ── */
+class MinHeap {
+  constructor() { this.d = []; }
+  get length() { return this.d.length; }
+  push(n) { this.d.push(n); this._up(this.d.length - 1); }
+  pop() {
+    const top = this.d[0], last = this.d.pop();
+    if (this.d.length > 0) { this.d[0] = last; this._down(0); }
+    return top;
+  }
+  _up(i) {
+    while (i > 0) {
+      const p = (i - 1) >> 1;
+      if (this.d[p].f <= this.d[i].f) break;
+      [this.d[p], this.d[i]] = [this.d[i], this.d[p]];
+      i = p;
+    }
+  }
+  _down(i) {
+    const n = this.d.length;
+    while (true) {
+      let s = i, l = 2 * i + 1, r = 2 * i + 2;
+      if (l < n && this.d[l].f < this.d[s].f) s = l;
+      if (r < n && this.d[r].f < this.d[s].f) s = r;
+      if (s === i) break;
+      [this.d[s], this.d[i]] = [this.d[i], this.d[s]];
+      i = s;
+    }
+  }
+}
+
+/* ── Build / Reset ── */
 function buildNav() {
   navW = navSection.clientWidth;
   navH = navSection.clientHeight;
   navRect = navSection.getBoundingClientRect();
-  navCanvas.width  = navW;
+  navCanvas.width = navW;
   navCanvas.height = navH;
 
-  // Cache obstacle rects (section-relative, with padding)
+  cellW = navW / GRID_COLS;
+  cellH = navH / GRID_ROWS;
+
+  // Init costmaps to 0 (unknown / free)
+  globalCostmap.fill(0);
+  localCostmap.fill(0);
+
+  // Cache obstacle rects
   navObstacles = [];
   const cards = navSection.querySelectorAll('.content-card');
   for (const el of cards) {
     const r = el.getBoundingClientRect();
     navObstacles.push({
-      minX: r.left   - navRect.left - OBS_PAD,
-      minY: r.top    - navRect.top  - OBS_PAD,
-      maxX: r.right  - navRect.left + OBS_PAD,
-      maxY: r.bottom - navRect.top  + OBS_PAD,
+      minX: r.left - navRect.left - OBS_PAD,
+      minY: r.top - navRect.top - OBS_PAD,
+      maxX: r.right - navRect.left + OBS_PAD,
+      maxY: r.bottom - navRect.top + OBS_PAD,
     });
   }
 
-  // Start robot in bottom-left open area
-  navBot.x = 60;
-  navBot.y = navH - 60;
-  navBot.vx = 0;
-  navBot.vy = 0;
+  navBot.x = 60; navBot.y = navH - 60;
+  navBot.vx = 0; navBot.vy = 0;
   navCursorX = navW / 2;
   navCursorY = navH / 2;
+  globalPath = [];
+  lastPathTime = 0;
 }
 
-/* Ray-AABB intersection (slab method) — returns distance or Infinity */
+/* ── Ray-AABB (kept from before) ── */
 function rayAABB(ox, oy, dx, dy, minX, minY, maxX, maxY) {
   let tmin = 0, tmax = 1e9;
-
   if (Math.abs(dx) > 1e-8) {
-    let t1 = (minX - ox) / dx;
-    let t2 = (maxX - ox) / dx;
+    let t1 = (minX - ox) / dx, t2 = (maxX - ox) / dx;
     if (t1 > t2) { const tmp = t1; t1 = t2; t2 = tmp; }
-    tmin = Math.max(tmin, t1);
-    tmax = Math.min(tmax, t2);
+    tmin = Math.max(tmin, t1); tmax = Math.min(tmax, t2);
   } else if (ox < minX || ox > maxX) return Infinity;
-
   if (Math.abs(dy) > 1e-8) {
-    let t1 = (minY - oy) / dy;
-    let t2 = (maxY - oy) / dy;
+    let t1 = (minY - oy) / dy, t2 = (maxY - oy) / dy;
     if (t1 > t2) { const tmp = t1; t1 = t2; t2 = tmp; }
-    tmin = Math.max(tmin, t1);
-    tmax = Math.min(tmax, t2);
+    tmin = Math.max(tmin, t1); tmax = Math.min(tmax, t2);
   } else if (oy < minY || oy > maxY) return Infinity;
-
   if (tmin > tmax || tmax < 0) return Infinity;
   return tmin > 0 ? tmin : tmax;
 }
 
-/* Cast all lidar rays — returns Float32Array of distances */
+/* ── Cast LiDAR (kept from before) ── */
 function castLidar() {
   const distances = new Float32Array(LIDAR_RAYS);
   const rx = navBot.x, ry = navBot.y;
-
   for (let i = 0; i < LIDAR_RAYS; i++) {
     const angle = (i / LIDAR_RAYS) * Math.PI * 2;
     const dx = Math.cos(angle), dy = Math.sin(angle);
     let minD = LIDAR_RANGE;
-
-    // Section boundary walls
-    if (dx >  1e-8) minD = Math.min(minD, (navW - rx) / dx);
+    if (dx > 1e-8) minD = Math.min(minD, (navW - rx) / dx);
     if (dx < -1e-8) minD = Math.min(minD, -rx / dx);
-    if (dy >  1e-8) minD = Math.min(minD, (navH - ry) / dy);
+    if (dy > 1e-8) minD = Math.min(minD, (navH - ry) / dy);
     if (dy < -1e-8) minD = Math.min(minD, -ry / dy);
-
-    // Obstacle AABBs
     for (const obs of navObstacles) {
       const d = rayAABB(rx, ry, dx, dy, obs.minX, obs.minY, obs.maxX, obs.maxY);
       if (d < minD) minD = d;
     }
-
     distances[i] = Math.max(0, minD);
   }
   return distances;
 }
 
-/* Update nav robot: VFH direction selection + potential-field smoothing */
+/* ═══════════════════════════════════════════════════════════════
+ *  SLAM — Occupancy Grid Mapping from LiDAR
+ * ═══════════════════════════════════════════════════════════════ */
+
+/** Bresenham line trace on the global grid.
+ *  Marks cells along the ray as free, and the hit cell as occupied. */
+function traceRayOnGrid(x0, y0, x1, y1, hasHit) {
+  const dx = Math.abs(x1 - x0), dy = Math.abs(y1 - y0);
+  const sx = x0 < x1 ? 1 : -1, sy = y0 < y1 ? 1 : -1;
+  let err = dx - dy, cx = x0, cy = y0;
+
+  while (true) {
+    if (cx >= 0 && cx < GRID_COLS && cy >= 0 && cy < GRID_ROWS) {
+      const idx = cy * GRID_COLS + cx;
+      if (cx === x1 && cy === y1 && hasHit) {
+        // Hit cell → increase occupancy (capped at 100)
+        globalCostmap[idx] = Math.min(100, globalCostmap[idx] + 32);
+      }
+      // } else {
+      //   // Ray passed through → decrease occupancy (free space)
+      //   globalCostmap[idx] = Math.max(0, globalCostmap[idx] > 0.1 ? globalCostmap[idx] - 0.1 : 0);
+      // }
+    }
+    if (cx === x1 && cy === y1) break;
+    const e2 = 2 * err;
+    if (e2 > -dy) { err -= dy; cx += sx; }
+    if (e2 < dx) { err += dx; cy += sy; }
+  }
+}
+
+/** Update global costmap from current lidar scan + robot odometry. */
+function updateGlobalCostmap(lidar) {
+  const rx = navBot.x, ry = navBot.y;
+  const rc = Math.floor(rx / cellW), rr = Math.floor(ry / cellH);
+
+  for (let i = 0; i < LIDAR_RAYS; i++) {
+    const angle = (i / LIDAR_RAYS) * Math.PI * 2;
+    const dist = lidar[i];
+    const hitX = rx + Math.cos(angle) * dist;
+    const hitY = ry + Math.sin(angle) * dist;
+    const hc = SP.clamp(Math.floor(hitX / cellW), 0, GRID_COLS - 1);
+    const hr = SP.clamp(Math.floor(hitY / cellH), 0, GRID_ROWS - 1);
+    const hasHit = dist < LIDAR_RANGE - 1;
+    traceRayOnGrid(rc, rr, hc, hr, hasHit);
+  }
+}
+
+/** Update local costmap (10×10 grid centred on robot) from lidar. */
+function updateLocalCostmap(lidar) {
+  localCostmap.fill(0);
+  const localCellSize = (LOCAL_RANGE * 2) / LOCAL_GRID;
+
+  for (let i = 0; i < LIDAR_RAYS; i++) {
+    const angle = (i / LIDAR_RAYS) * Math.PI * 2;
+    const dist = Math.min(lidar[i], LOCAL_RANGE);
+    if (dist < LOCAL_RANGE) {
+      const lx = Math.cos(angle) * dist;
+      const ly = Math.sin(angle) * dist;
+      const lc = Math.floor((lx + LOCAL_RANGE) / localCellSize);
+      const lr = Math.floor((ly + LOCAL_RANGE) / localCellSize);
+      if (lc >= 0 && lc < LOCAL_GRID && lr >= 0 && lr < LOCAL_GRID) {
+        localCostmap[lr * LOCAL_GRID + lc] = 100;
+      }
+    }
+  }
+}
+
+/* ═══════════════════════════════════════════════════════════════
+ *  A* Global Planner
+ * ═══════════════════════════════════════════════════════════════ */
+
+function heuristic(c1, r1, c2, r2) {
+  const dc = Math.abs(c1 - c2), dr = Math.abs(r1 - r2);
+  return Math.max(dc, dr) + 0.414 * Math.min(dc, dr);   // octile
+}
+
+function runAstar() {
+  const sc = SP.clamp(Math.floor(navBot.x / cellW), 0, GRID_COLS - 1);
+  const sr = SP.clamp(Math.floor(navBot.y / cellH), 0, GRID_ROWS - 1);
+  const gc = SP.clamp(Math.floor(navCursorX / cellW), 0, GRID_COLS - 1);
+  const gr = SP.clamp(Math.floor(navCursorY / cellH), 0, GRID_ROWS - 1);
+
+  const N = GRID_COLS * GRID_ROWS;
+  const OBSTACLE_THRESH = 35;
+  const open = new MinHeap();
+  const gScore = new Float32Array(N).fill(Infinity);
+  const cameFrom = new Int32Array(N).fill(-1);
+  const closed = new Uint8Array(N);
+
+  const sk = sr * GRID_COLS + sc;
+  const gk = gr * GRID_COLS + gc;
+  gScore[sk] = 0;
+  open.push({ key: sk, f: heuristic(sc, sr, gc, gr) });
+
+  const dirs = [[-1, 0], [1, 0], [0, -1], [0, 1], [-1, -1], [-1, 1], [1, -1], [1, 1]];
+
+  while (open.length > 0) {
+    const cur = open.pop();
+    if (cur.key === gk) break;
+    if (closed[cur.key]) continue;
+    closed[cur.key] = 1;
+
+    const cc = cur.key % GRID_COLS;
+    const cr = (cur.key - cc) / GRID_COLS;
+
+    for (const [dc, dr] of dirs) {
+      const nc = cc + dc, nr = cr + dr;
+      if (nc < 0 || nc >= GRID_COLS || nr < 0 || nr >= GRID_ROWS) continue;
+      const nk = nr * GRID_COLS + nc;
+      if (closed[nk]) continue;
+      if (globalCostmap[nk] > OBSTACLE_THRESH) continue;
+
+      const diagCost = (dc !== 0 && dr !== 0) ? 1.414 : 1.0;
+      // Prefer explored free space over unknown (slight cost for higher values)
+      const cellCost = 1 + globalCostmap[nk] * 0.02;
+      const tentG = gScore[cur.key] + diagCost * cellCost;
+
+      if (tentG < gScore[nk]) {
+        cameFrom[nk] = cur.key;
+        gScore[nk] = tentG;
+        open.push({ key: nk, f: tentG + heuristic(nc, nr, gc, gr) });
+      }
+    }
+  }
+
+  // Reconstruct path as world-space waypoints
+  if (cameFrom[gk] === -1 && sk !== gk) return [];
+  const path = [];
+  let k = gk;
+  while (k !== -1) {
+    const c = k % GRID_COLS;
+    const r = (k - c) / GRID_COLS;
+    path.unshift({ x: (c + 0.5) * cellW, y: (r + 0.5) * cellH });
+    k = cameFrom[k];
+  }
+  return path;
+}
+
+/* ═══════════════════════════════════════════════════════════════
+ *  Pure Pursuit — pick lookahead point on global path
+ * ═══════════════════════════════════════════════════════════════ */
+
+function getPursuitTarget() {
+  if (globalPath.length === 0) return { x: navCursorX, y: navCursorY };
+
+  // Find the first path waypoint beyond LOOKAHEAD distance from robot
+  for (let i = 0; i < globalPath.length; i++) {
+    const d = Math.hypot(globalPath[i].x - navBot.x, globalPath[i].y - navBot.y);
+    if (d >= LOOKAHEAD) return globalPath[i];
+  }
+  // All within lookahead → aim for the end
+  return globalPath[globalPath.length - 1];
+}
+
+/* ═══════════════════════════════════════════════════════════════
+ *  Main Navigation Update (called each frame)
+ * ═══════════════════════════════════════════════════════════════ */
+
 function updateNavRobot(dt) {
   const lidar = castLidar();
 
-  // Goal vector
-  const goalDx = navCursorX - navBot.x;
-  const goalDy = navCursorY - navBot.y;
+  // ── 1. SLAM: update costmaps from lidar ──
+  updateGlobalCostmap(lidar);
+  updateLocalCostmap(lidar);
+
+  // ── 2. Global planner: periodic A* replan ──
+  const now = performance.now();
+  if (now - lastPathTime > PATH_INTERVAL) {
+    lastPathTime = now;
+    globalPath = runAstar();
+  }
+
+  // ── 3. Pure pursuit: get lookahead target on global path ──
+  const pursuit = getPursuitTarget();
+
+  // ── 4. VFH local planner: steer toward pursuit target ──
+  const goalDx = pursuit.x - navBot.x;
+  const goalDy = pursuit.y - navBot.y;
   const goalDist = Math.hypot(goalDx, goalDy);
   const goalAngle = Math.atan2(goalDy, goalDx);
 
   let targetVx = 0, targetVy = 0;
 
   if (goalDist > 5) {
-    // --- VFH: find best traversable direction closest to goal ---
-    const FREE_THRESH = ROBOT_R + 15;   // ~29px min clearance
-    const WINDOW = 4;                    // ±20° traversability window
+    const FREE_THRESH = ROBOT_R + 15;
+    const WINDOW = 4;
 
     let bestAngle = goalAngle;
     let bestScore = -Infinity;
 
     for (let i = 0; i < LIDAR_RAYS; i++) {
-      // Check that this sector AND its neighbors are clear
       let minDist = Infinity;
       for (let j = -WINDOW; j <= WINDOW; j++) {
         const idx = ((i + j) % LIDAR_RAYS + LIDAR_RAYS) % LIDAR_RAYS;
         minDist = Math.min(minDist, lidar[idx]);
       }
-      if (minDist < FREE_THRESH) continue;  // blocked
+      if (minDist < FREE_THRESH) continue;
 
       const sectorAngle = (i / LIDAR_RAYS) * Math.PI * 2;
       let diff = goalAngle - sectorAngle;
-      while (diff >  Math.PI) diff -= 2 * Math.PI;
+      while (diff > Math.PI) diff -= 2 * Math.PI;
       while (diff < -Math.PI) diff += 2 * Math.PI;
 
-      // Score: alignment with goal + slight preference for openness
       const score = -Math.abs(diff) + minDist * 0.002;
-      if (score > bestScore) {
-        bestScore = score;
-        bestAngle = sectorAngle;
-      }
+      if (score > bestScore) { bestScore = score; bestAngle = sectorAngle; }
     }
 
-    // Speed: slow down near goal
-    const goalFactor = SP.clamp(goalDist / 60, 0.15, 1);
+    // Slow down near the final cursor goal (not just the pursuit point)
+    const cursorDist = Math.hypot(navCursorX - navBot.x, navCursorY - navBot.y);
+    const goalFactor = SP.clamp(cursorDist / 60, 0.15, 1);
     const speed = NAV_MAX_SPEED * goalFactor;
 
     targetVx = Math.cos(bestAngle) * speed;
     targetVy = Math.sin(bestAngle) * speed;
 
-    // Gentle repulsive nudge from nearby obstacles (smooths out VFH steering)
+    // Repulsive nudge
     for (let i = 0; i < LIDAR_RAYS; i++) {
       if (lidar[i] < REPEL_DIST) {
         const a = (i / LIDAR_RAYS) * Math.PI * 2;
         const t = (REPEL_DIST - lidar[i]) / REPEL_DIST;
-        const repel = REPEL_K * t * t;
-        targetVx -= Math.cos(a) * repel;
-        targetVy -= Math.sin(a) * repel;
+        targetVx -= Math.cos(a) * REPEL_K * t * t;
+        targetVy -= Math.sin(a) * REPEL_K * t * t;
       }
     }
 
-    // Re-clamp speed
     const tSpeed = Math.hypot(targetVx, targetVy);
     if (tSpeed > NAV_MAX_SPEED) {
       targetVx *= NAV_MAX_SPEED / tSpeed;
@@ -521,53 +763,54 @@ function updateNavRobot(dt) {
     }
   }
 
-  // Smooth velocity approach (exponential filter, frame-rate independent)
+  // ── 5. Motion update ──
   const alpha = 1 - Math.exp(-6 * dt);
   navBot.vx += (targetVx - navBot.vx) * alpha;
   navBot.vy += (targetVy - navBot.vy) * alpha;
-
-  // Move
   navBot.x += navBot.vx * dt;
   navBot.y += navBot.vy * dt;
 
-  // Clamp to section bounds
   navBot.x = SP.clamp(navBot.x, ROBOT_R, navW - ROBOT_R);
   navBot.y = SP.clamp(navBot.y, ROBOT_R, navH - ROBOT_R);
 
-  // Hard collision resolution (push out of any overlapping obstacle)
+  // Hard collision
   for (const obs of navObstacles) {
     if (navBot.x > obs.minX && navBot.x < obs.maxX &&
-        navBot.y > obs.minY && navBot.y < obs.maxY) {
+      navBot.y > obs.minY && navBot.y < obs.maxY) {
       const dL = navBot.x - obs.minX, dR = obs.maxX - navBot.x;
       const dT = navBot.y - obs.minY, dB = obs.maxY - navBot.y;
       const m = Math.min(dL, dR, dT, dB);
-      if      (m === dL) navBot.x = obs.minX;
+      if (m === dL) navBot.x = obs.minX;
       else if (m === dR) navBot.x = obs.maxX;
       else if (m === dT) navBot.y = obs.minY;
-      else               navBot.y = obs.maxY;
+      else navBot.y = obs.maxY;
     }
   }
 
-  // Smooth heading toward velocity direction
+  // Heading
   const speed = Math.hypot(navBot.vx, navBot.vy);
   if (speed > 2) {
     const targetA = Math.atan2(navBot.vy, navBot.vx);
     let diff = targetA - navBot.angle;
-    while (diff >  Math.PI) diff -= 2 * Math.PI;
+    while (diff > Math.PI) diff -= 2 * Math.PI;
     while (diff < -Math.PI) diff += 2 * Math.PI;
     navBot.angle += diff * Math.min(1, 8 * dt);
   }
 
-  // Render
+  // ── 6. Render ──
   renderNavBot(lidar);
+  renderMapPopup();
 }
 
-/* Canvas rendering: lidar rays, cursor target, robot glow */
+/* ═══════════════════════════════════════════════════════════════
+ *  Rendering
+ * ═══════════════════════════════════════════════════════════════ */
+
 function renderNavBot(lidar) {
   navCtx.clearRect(0, 0, navW, navH);
   const rx = navBot.x, ry = navBot.y;
 
-  // Lidar range circle (faint dashed)
+  // Lidar range circle
   navCtx.strokeStyle = 'rgba(255, 60, 60, 0.04)';
   navCtx.lineWidth = 1;
   navCtx.setLineDash([4, 8]);
@@ -582,49 +825,59 @@ function renderNavBot(lidar) {
     const d = lidar[i];
     const ex = rx + Math.cos(a) * d;
     const ey = ry + Math.sin(a) * d;
-
-    // Color: green (far) → red (close)
     const t = 1 - d / LIDAR_RANGE;
     const r = Math.floor(80 + 175 * t);
     const g = Math.floor(200 * (1 - t * 0.8));
-
     navCtx.strokeStyle = `rgba(${r}, ${g}, 60, ${0.06 + 0.3 * t})`;
     navCtx.lineWidth = 1;
-    navCtx.beginPath();
-    navCtx.moveTo(rx, ry);
-    navCtx.lineTo(ex, ey);
-    navCtx.stroke();
-
-    // Hit dot
+    navCtx.beginPath(); navCtx.moveTo(rx, ry); navCtx.lineTo(ex, ey); navCtx.stroke();
     if (d < LIDAR_RANGE - 1) {
       navCtx.fillStyle = `rgba(${r}, ${g}, 60, ${0.2 + 0.6 * t})`;
-      navCtx.beginPath();
-      navCtx.arc(ex, ey, 2, 0, Math.PI * 2);
-      navCtx.fill();
+      navCtx.beginPath(); navCtx.arc(ex, ey, 2, 0, Math.PI * 2); navCtx.fill();
     }
   }
 
-  // Goal line (dashed)
-  navCtx.strokeStyle = 'rgba(255, 255, 255, 0.06)';
-  navCtx.lineWidth = 1;
-  navCtx.setLineDash([4, 6]);
+  // A* global path
+  if (globalPath.length > 1) {
+    navCtx.strokeStyle = 'rgba(0, 255, 120, 0.15)';
+    navCtx.lineWidth = 2;
+    navCtx.setLineDash([6, 4]);
+    navCtx.beginPath();
+    navCtx.moveTo(globalPath[0].x, globalPath[0].y);
+    for (let i = 1; i < globalPath.length; i++) {
+      navCtx.lineTo(globalPath[i].x, globalPath[i].y);
+    }
+    navCtx.stroke();
+    navCtx.setLineDash([]);
+  }
+
+  // Pure pursuit lookahead point
+  const pursuit = getPursuitTarget();
+  navCtx.fillStyle = 'rgba(0, 255, 120, 0.35)';
   navCtx.beginPath();
-  navCtx.moveTo(rx, ry);
-  navCtx.lineTo(navCursorX, navCursorY);
+  navCtx.arc(pursuit.x, pursuit.y, 5, 0, Math.PI * 2);
+  navCtx.fill();
+  navCtx.strokeStyle = 'rgba(0, 255, 120, 0.15)';
+  navCtx.lineWidth = 1;
+  navCtx.beginPath();
+  navCtx.arc(pursuit.x, pursuit.y, 12, 0, Math.PI * 2);
+  navCtx.stroke();
+
+  // Lookahead radius (dashed circle around robot)
+  navCtx.strokeStyle = 'rgba(0, 255, 120, 0.06)';
+  navCtx.setLineDash([3, 5]);
+  navCtx.beginPath();
+  navCtx.arc(rx, ry, LOOKAHEAD, 0, Math.PI * 2);
   navCtx.stroke();
   navCtx.setLineDash([]);
 
-  // Cursor target crosshair
+  // Cursor crosshair
   navCtx.strokeStyle = 'rgba(255, 255, 255, 0.15)';
   navCtx.lineWidth = 1;
+  navCtx.beginPath(); navCtx.arc(navCursorX, navCursorY, 6, 0, Math.PI * 2); navCtx.stroke();
   navCtx.beginPath();
-  navCtx.arc(navCursorX, navCursorY, 6, 0, Math.PI * 2);
-  navCtx.stroke();
-  navCtx.beginPath();
-  navCtx.moveTo(navCursorX - 10, navCursorY);
-  navCtx.lineTo(navCursorX + 10, navCursorY);
-  navCtx.moveTo(navCursorX, navCursorY - 10);
-  navCtx.lineTo(navCursorX, navCursorY + 10);
+  navCtx.moveTo(navCursorX - 10, navCursorY); navCtx.lineTo(navCursorX + 10, navCursorY);
+  navCtx.moveTo(navCursorX, navCursorY - 10); navCtx.lineTo(navCursorX, navCursorY + 10);
   navCtx.stroke();
 
   // Robot glow
@@ -632,15 +885,87 @@ function renderNavBot(lidar) {
   glow.addColorStop(0, 'rgba(255, 50, 50, 0.12)');
   glow.addColorStop(1, 'rgba(255, 50, 50, 0)');
   navCtx.fillStyle = glow;
-  navCtx.beginPath();
-  navCtx.arc(rx, ry, 24, 0, Math.PI * 2);
-  navCtx.fill();
+  navCtx.beginPath(); navCtx.arc(rx, ry, 24, 0, Math.PI * 2); navCtx.fill();
 
-  // Update robot DOM position + rotation
-  // +π/2 because the CSS direction dot is at top (UP) but angle 0 = RIGHT
+  // Robot DOM
   navRobotEl.style.left = `${rx}px`;
-  navRobotEl.style.top  = `${ry}px`;
+  navRobotEl.style.top = `${ry}px`;
   navRobotEl.style.transform = `translate(-50%, -50%) rotate(${navBot.angle + Math.PI / 2}rad)`;
+}
+
+/* ── Map Popup Rendering ── */
+function renderMapPopup() {
+  if (!mapPopupOpen) return;
+
+  // Position above robot
+  mapPopupEl.style.left = `${navBot.x}px`;
+  mapPopupEl.style.top = `${navBot.y - 24}px`;
+
+  // ── Global costmap ──
+  mapGlobalCtx.fillStyle = '#0a0e14';
+  mapGlobalCtx.fillRect(0, 0, mapGlobalCanvas.width, mapGlobalCanvas.height);
+
+  for (let r = 0; r < GRID_ROWS; r++) {
+    for (let c = 0; c < GRID_COLS; c++) {
+      const val = globalCostmap[r * GRID_COLS + c];
+      if (val > 55) {
+        const t = (val - 55) / 45;
+        mapGlobalCtx.fillStyle = `rgb(${Math.floor(80 + 175 * t)}, ${Math.floor(30 - 20 * t)}, 20)`;
+      } else if (val > 10) {
+        mapGlobalCtx.fillStyle = `rgb(50, 45, 45)`;
+      } else {
+        mapGlobalCtx.fillStyle = `rgb(20, ${Math.floor(40 + (10 - val) * 4)}, 30)`;
+      }
+      mapGlobalCtx.fillRect(c * MAP_SCALE, r * MAP_SCALE, MAP_SCALE - 1, MAP_SCALE - 1);
+    }
+  }
+
+  // Path on global map
+  if (globalPath.length > 1) {
+    mapGlobalCtx.strokeStyle = '#00ff88';
+    mapGlobalCtx.lineWidth = 1.5;
+    mapGlobalCtx.beginPath();
+    for (let i = 0; i < globalPath.length; i++) {
+      const mx = (globalPath[i].x / navW) * mapGlobalCanvas.width;
+      const my = (globalPath[i].y / navH) * mapGlobalCanvas.height;
+      if (i === 0) mapGlobalCtx.moveTo(mx, my);
+      else mapGlobalCtx.lineTo(mx, my);
+    }
+    mapGlobalCtx.stroke();
+  }
+
+  // Robot on global map
+  const rmx = (navBot.x / navW) * mapGlobalCanvas.width;
+  const rmy = (navBot.y / navH) * mapGlobalCanvas.height;
+  mapGlobalCtx.fillStyle = '#ff4040';
+  mapGlobalCtx.beginPath(); mapGlobalCtx.arc(rmx, rmy, 3, 0, Math.PI * 2); mapGlobalCtx.fill();
+
+  // Cursor on global map
+  const cmx = (navCursorX / navW) * mapGlobalCanvas.width;
+  const cmy = (navCursorY / navH) * mapGlobalCanvas.height;
+  mapGlobalCtx.fillStyle = '#ffffff';
+  mapGlobalCtx.beginPath(); mapGlobalCtx.arc(cmx, cmy, 2.5, 0, Math.PI * 2); mapGlobalCtx.fill();
+
+  // ── Local costmap ──
+  mapLocalCtx.fillStyle = '#0a0e14';
+  mapLocalCtx.fillRect(0, 0, mapLocalCanvas.width, mapLocalCanvas.height);
+
+  for (let r = 0; r < LOCAL_GRID; r++) {
+    for (let c = 0; c < LOCAL_GRID; c++) {
+      const val = localCostmap[r * LOCAL_GRID + c];
+      if (val > 50) {
+        mapLocalCtx.fillStyle = `rgb(${Math.floor(120 + 135 * val / 100)}, 25, 20)`;
+      } else {
+        mapLocalCtx.fillStyle = `rgb(20, 50, 30)`;
+      }
+      mapLocalCtx.fillRect(c * MAP_SCALE, r * MAP_SCALE, MAP_SCALE - 1, MAP_SCALE - 1);
+    }
+  }
+
+  // Robot at centre of local map
+  const lc = mapLocalCanvas.width / 2, lr = mapLocalCanvas.height / 2;
+  mapLocalCtx.fillStyle = '#ff4040';
+  mapLocalCtx.beginPath(); mapLocalCtx.arc(lc, lr, 3, 0, Math.PI * 2); mapLocalCtx.fill();
 }
 
 /* ──────────────────────────────────────────────────────────────
@@ -652,17 +977,10 @@ function tick(now) {
   const frameDt = Math.min((now - lastTime) / 1000, 0.033);
   lastTime = now;
 
-  // Solve IK for arm
   solveCCD(armCursorX, armCursorY, 12);
-
-  // Step physics worlds
   carWorld.step(frameDt);
   armWorld.step(frameDt);
-
-  // Update nav robot (no physics world — just lidar + VFH)
   updateNavRobot(frameDt);
-
-  // Render
   renderCar();
   renderArm();
 
@@ -699,6 +1017,16 @@ function onNavPointer(e) {
 }
 document.addEventListener('mousemove', onNavPointer);
 document.addEventListener('pointermove', onNavPointer);
+
+/* Click robot to toggle SLAM map popup */
+navSection.addEventListener('click', (e) => {
+  const rect = navSection.getBoundingClientRect();
+  const cx = e.clientX - rect.left;
+  const cy = e.clientY - rect.top;
+  if (Math.hypot(cx - navBot.x, cy - navBot.y) < 22) {
+    toggleMapPopup();
+  }
+});
 
 /* Terrain regen on scroll */
 const footerObserver = new IntersectionObserver((entries) => {
