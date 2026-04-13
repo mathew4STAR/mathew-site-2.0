@@ -351,6 +351,299 @@ function renderArm() {
 }
 
 /* ──────────────────────────────────────────────────────────────
+ *  PART C  —  Top-Down Navigation Robot (LiDAR + VFH)
+ * ────────────────────────────────────────────────────────────── */
+const navSection = document.getElementById('nav-section');
+const navCanvas  = document.getElementById('nav-canvas');
+const navRobotEl = document.getElementById('nav-robot');
+const navCtx     = navCanvas.getContext('2d');
+
+// Configuration
+const LIDAR_RAYS    = 72;       // every 5°
+const LIDAR_RANGE   = 250;      // px max detection
+const ROBOT_R       = 14;       // collision radius
+const OBS_PAD       = 12;       // extra padding around obstacle rects
+const NAV_MAX_SPEED = 160;      // px/s
+const REPEL_DIST    = 80;       // start repelling within this distance
+const REPEL_K       = 3.0;      // gentle repulsion strength per ray
+
+// State
+const navBot = { x: 60, y: 60, angle: 0, vx: 0, vy: 0 };
+let navW = 0, navH = 0, navRect = null;
+let navCursorX = 0, navCursorY = 0;
+let navObstacles = [];   // cached {minX, minY, maxX, maxY}
+
+function buildNav() {
+  navW = navSection.clientWidth;
+  navH = navSection.clientHeight;
+  navRect = navSection.getBoundingClientRect();
+  navCanvas.width  = navW;
+  navCanvas.height = navH;
+
+  // Cache obstacle rects (section-relative, with padding)
+  navObstacles = [];
+  const cards = navSection.querySelectorAll('.content-card');
+  for (const el of cards) {
+    const r = el.getBoundingClientRect();
+    navObstacles.push({
+      minX: r.left   - navRect.left - OBS_PAD,
+      minY: r.top    - navRect.top  - OBS_PAD,
+      maxX: r.right  - navRect.left + OBS_PAD,
+      maxY: r.bottom - navRect.top  + OBS_PAD,
+    });
+  }
+
+  // Start robot in bottom-left open area
+  navBot.x = 60;
+  navBot.y = navH - 60;
+  navBot.vx = 0;
+  navBot.vy = 0;
+  navCursorX = navW / 2;
+  navCursorY = navH / 2;
+}
+
+/* Ray-AABB intersection (slab method) — returns distance or Infinity */
+function rayAABB(ox, oy, dx, dy, minX, minY, maxX, maxY) {
+  let tmin = 0, tmax = 1e9;
+
+  if (Math.abs(dx) > 1e-8) {
+    let t1 = (minX - ox) / dx;
+    let t2 = (maxX - ox) / dx;
+    if (t1 > t2) { const tmp = t1; t1 = t2; t2 = tmp; }
+    tmin = Math.max(tmin, t1);
+    tmax = Math.min(tmax, t2);
+  } else if (ox < minX || ox > maxX) return Infinity;
+
+  if (Math.abs(dy) > 1e-8) {
+    let t1 = (minY - oy) / dy;
+    let t2 = (maxY - oy) / dy;
+    if (t1 > t2) { const tmp = t1; t1 = t2; t2 = tmp; }
+    tmin = Math.max(tmin, t1);
+    tmax = Math.min(tmax, t2);
+  } else if (oy < minY || oy > maxY) return Infinity;
+
+  if (tmin > tmax || tmax < 0) return Infinity;
+  return tmin > 0 ? tmin : tmax;
+}
+
+/* Cast all lidar rays — returns Float32Array of distances */
+function castLidar() {
+  const distances = new Float32Array(LIDAR_RAYS);
+  const rx = navBot.x, ry = navBot.y;
+
+  for (let i = 0; i < LIDAR_RAYS; i++) {
+    const angle = (i / LIDAR_RAYS) * Math.PI * 2;
+    const dx = Math.cos(angle), dy = Math.sin(angle);
+    let minD = LIDAR_RANGE;
+
+    // Section boundary walls
+    if (dx >  1e-8) minD = Math.min(minD, (navW - rx) / dx);
+    if (dx < -1e-8) minD = Math.min(minD, -rx / dx);
+    if (dy >  1e-8) minD = Math.min(minD, (navH - ry) / dy);
+    if (dy < -1e-8) minD = Math.min(minD, -ry / dy);
+
+    // Obstacle AABBs
+    for (const obs of navObstacles) {
+      const d = rayAABB(rx, ry, dx, dy, obs.minX, obs.minY, obs.maxX, obs.maxY);
+      if (d < minD) minD = d;
+    }
+
+    distances[i] = Math.max(0, minD);
+  }
+  return distances;
+}
+
+/* Update nav robot: VFH direction selection + potential-field smoothing */
+function updateNavRobot(dt) {
+  const lidar = castLidar();
+
+  // Goal vector
+  const goalDx = navCursorX - navBot.x;
+  const goalDy = navCursorY - navBot.y;
+  const goalDist = Math.hypot(goalDx, goalDy);
+  const goalAngle = Math.atan2(goalDy, goalDx);
+
+  let targetVx = 0, targetVy = 0;
+
+  if (goalDist > 5) {
+    // --- VFH: find best traversable direction closest to goal ---
+    const FREE_THRESH = ROBOT_R + 15;   // ~29px min clearance
+    const WINDOW = 4;                    // ±20° traversability window
+
+    let bestAngle = goalAngle;
+    let bestScore = -Infinity;
+
+    for (let i = 0; i < LIDAR_RAYS; i++) {
+      // Check that this sector AND its neighbors are clear
+      let minDist = Infinity;
+      for (let j = -WINDOW; j <= WINDOW; j++) {
+        const idx = ((i + j) % LIDAR_RAYS + LIDAR_RAYS) % LIDAR_RAYS;
+        minDist = Math.min(minDist, lidar[idx]);
+      }
+      if (minDist < FREE_THRESH) continue;  // blocked
+
+      const sectorAngle = (i / LIDAR_RAYS) * Math.PI * 2;
+      let diff = goalAngle - sectorAngle;
+      while (diff >  Math.PI) diff -= 2 * Math.PI;
+      while (diff < -Math.PI) diff += 2 * Math.PI;
+
+      // Score: alignment with goal + slight preference for openness
+      const score = -Math.abs(diff) + minDist * 0.002;
+      if (score > bestScore) {
+        bestScore = score;
+        bestAngle = sectorAngle;
+      }
+    }
+
+    // Speed: slow down near goal
+    const goalFactor = SP.clamp(goalDist / 60, 0.15, 1);
+    const speed = NAV_MAX_SPEED * goalFactor;
+
+    targetVx = Math.cos(bestAngle) * speed;
+    targetVy = Math.sin(bestAngle) * speed;
+
+    // Gentle repulsive nudge from nearby obstacles (smooths out VFH steering)
+    for (let i = 0; i < LIDAR_RAYS; i++) {
+      if (lidar[i] < REPEL_DIST) {
+        const a = (i / LIDAR_RAYS) * Math.PI * 2;
+        const t = (REPEL_DIST - lidar[i]) / REPEL_DIST;
+        const repel = REPEL_K * t * t;
+        targetVx -= Math.cos(a) * repel;
+        targetVy -= Math.sin(a) * repel;
+      }
+    }
+
+    // Re-clamp speed
+    const tSpeed = Math.hypot(targetVx, targetVy);
+    if (tSpeed > NAV_MAX_SPEED) {
+      targetVx *= NAV_MAX_SPEED / tSpeed;
+      targetVy *= NAV_MAX_SPEED / tSpeed;
+    }
+  }
+
+  // Smooth velocity approach (exponential filter, frame-rate independent)
+  const alpha = 1 - Math.exp(-6 * dt);
+  navBot.vx += (targetVx - navBot.vx) * alpha;
+  navBot.vy += (targetVy - navBot.vy) * alpha;
+
+  // Move
+  navBot.x += navBot.vx * dt;
+  navBot.y += navBot.vy * dt;
+
+  // Clamp to section bounds
+  navBot.x = SP.clamp(navBot.x, ROBOT_R, navW - ROBOT_R);
+  navBot.y = SP.clamp(navBot.y, ROBOT_R, navH - ROBOT_R);
+
+  // Hard collision resolution (push out of any overlapping obstacle)
+  for (const obs of navObstacles) {
+    if (navBot.x > obs.minX && navBot.x < obs.maxX &&
+        navBot.y > obs.minY && navBot.y < obs.maxY) {
+      const dL = navBot.x - obs.minX, dR = obs.maxX - navBot.x;
+      const dT = navBot.y - obs.minY, dB = obs.maxY - navBot.y;
+      const m = Math.min(dL, dR, dT, dB);
+      if      (m === dL) navBot.x = obs.minX;
+      else if (m === dR) navBot.x = obs.maxX;
+      else if (m === dT) navBot.y = obs.minY;
+      else               navBot.y = obs.maxY;
+    }
+  }
+
+  // Smooth heading toward velocity direction
+  const speed = Math.hypot(navBot.vx, navBot.vy);
+  if (speed > 2) {
+    const targetA = Math.atan2(navBot.vy, navBot.vx);
+    let diff = targetA - navBot.angle;
+    while (diff >  Math.PI) diff -= 2 * Math.PI;
+    while (diff < -Math.PI) diff += 2 * Math.PI;
+    navBot.angle += diff * Math.min(1, 8 * dt);
+  }
+
+  // Render
+  renderNavBot(lidar);
+}
+
+/* Canvas rendering: lidar rays, cursor target, robot glow */
+function renderNavBot(lidar) {
+  navCtx.clearRect(0, 0, navW, navH);
+  const rx = navBot.x, ry = navBot.y;
+
+  // Lidar range circle (faint dashed)
+  navCtx.strokeStyle = 'rgba(255, 60, 60, 0.04)';
+  navCtx.lineWidth = 1;
+  navCtx.setLineDash([4, 8]);
+  navCtx.beginPath();
+  navCtx.arc(rx, ry, LIDAR_RANGE, 0, Math.PI * 2);
+  navCtx.stroke();
+  navCtx.setLineDash([]);
+
+  // Lidar rays
+  for (let i = 0; i < LIDAR_RAYS; i++) {
+    const a = (i / LIDAR_RAYS) * Math.PI * 2;
+    const d = lidar[i];
+    const ex = rx + Math.cos(a) * d;
+    const ey = ry + Math.sin(a) * d;
+
+    // Color: green (far) → red (close)
+    const t = 1 - d / LIDAR_RANGE;
+    const r = Math.floor(80 + 175 * t);
+    const g = Math.floor(200 * (1 - t * 0.8));
+
+    navCtx.strokeStyle = `rgba(${r}, ${g}, 60, ${0.06 + 0.3 * t})`;
+    navCtx.lineWidth = 1;
+    navCtx.beginPath();
+    navCtx.moveTo(rx, ry);
+    navCtx.lineTo(ex, ey);
+    navCtx.stroke();
+
+    // Hit dot
+    if (d < LIDAR_RANGE - 1) {
+      navCtx.fillStyle = `rgba(${r}, ${g}, 60, ${0.2 + 0.6 * t})`;
+      navCtx.beginPath();
+      navCtx.arc(ex, ey, 2, 0, Math.PI * 2);
+      navCtx.fill();
+    }
+  }
+
+  // Goal line (dashed)
+  navCtx.strokeStyle = 'rgba(255, 255, 255, 0.06)';
+  navCtx.lineWidth = 1;
+  navCtx.setLineDash([4, 6]);
+  navCtx.beginPath();
+  navCtx.moveTo(rx, ry);
+  navCtx.lineTo(navCursorX, navCursorY);
+  navCtx.stroke();
+  navCtx.setLineDash([]);
+
+  // Cursor target crosshair
+  navCtx.strokeStyle = 'rgba(255, 255, 255, 0.15)';
+  navCtx.lineWidth = 1;
+  navCtx.beginPath();
+  navCtx.arc(navCursorX, navCursorY, 6, 0, Math.PI * 2);
+  navCtx.stroke();
+  navCtx.beginPath();
+  navCtx.moveTo(navCursorX - 10, navCursorY);
+  navCtx.lineTo(navCursorX + 10, navCursorY);
+  navCtx.moveTo(navCursorX, navCursorY - 10);
+  navCtx.lineTo(navCursorX, navCursorY + 10);
+  navCtx.stroke();
+
+  // Robot glow
+  const glow = navCtx.createRadialGradient(rx, ry, 0, rx, ry, 24);
+  glow.addColorStop(0, 'rgba(255, 50, 50, 0.12)');
+  glow.addColorStop(1, 'rgba(255, 50, 50, 0)');
+  navCtx.fillStyle = glow;
+  navCtx.beginPath();
+  navCtx.arc(rx, ry, 24, 0, Math.PI * 2);
+  navCtx.fill();
+
+  // Update robot DOM position + rotation
+  // +π/2 because the CSS direction dot is at top (UP) but angle 0 = RIGHT
+  navRobotEl.style.left = `${rx}px`;
+  navRobotEl.style.top  = `${ry}px`;
+  navRobotEl.style.transform = `translate(-50%, -50%) rotate(${navBot.angle + Math.PI / 2}rad)`;
+}
+
+/* ──────────────────────────────────────────────────────────────
  *  MAIN LOOP
  * ────────────────────────────────────────────────────────────── */
 let lastTime = performance.now();
@@ -362,9 +655,12 @@ function tick(now) {
   // Solve IK for arm
   solveCCD(armCursorX, armCursorY, 12);
 
-  // Step both worlds
+  // Step physics worlds
   carWorld.step(frameDt);
   armWorld.step(frameDt);
+
+  // Update nav robot (no physics world — just lidar + VFH)
+  updateNavRobot(frameDt);
 
   // Render
   renderCar();
@@ -377,7 +673,7 @@ function tick(now) {
  *  EVENTS & INIT
  * ────────────────────────────────────────────────────────────── */
 
-/* Cursor tracking for footer */
+/* Cursor tracking — footer */
 function onFooterPointer(e) {
   footerRect = footerSection.getBoundingClientRect();
   footerCursorX = SP.clamp(e.clientX - footerRect.left, 0, footerW);
@@ -386,7 +682,7 @@ function onFooterPointer(e) {
 document.addEventListener('mousemove', onFooterPointer);
 document.addEventListener('pointermove', onFooterPointer);
 
-/* Cursor tracking for arm */
+/* Cursor tracking — arm */
 function onArmPointer(e) {
   armRect = armSection.getBoundingClientRect();
   armCursorX = SP.clamp(e.clientX - armRect.left, 0, armW);
@@ -394,6 +690,15 @@ function onArmPointer(e) {
 }
 document.addEventListener('mousemove', onArmPointer);
 document.addEventListener('pointermove', onArmPointer);
+
+/* Cursor tracking — nav robot */
+function onNavPointer(e) {
+  navRect = navSection.getBoundingClientRect();
+  navCursorX = SP.clamp(e.clientX - navRect.left, 0, navW);
+  navCursorY = SP.clamp(e.clientY - navRect.top, 0, navH);
+}
+document.addEventListener('mousemove', onNavPointer);
+document.addEventListener('pointermove', onNavPointer);
 
 /* Terrain regen on scroll */
 const footerObserver = new IntersectionObserver((entries) => {
@@ -405,9 +710,11 @@ const footerObserver = new IntersectionObserver((entries) => {
 footerObserver.observe(footerSection);
 
 /* Resize */
-window.addEventListener('resize', () => { buildTerrain(); buildArm(); });
+window.addEventListener('resize', () => { buildNav(); buildTerrain(); buildArm(); });
 
 /* Boot */
+buildNav();
 buildTerrain();
 buildArm();
 requestAnimationFrame(tick);
+

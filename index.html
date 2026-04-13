@@ -8,6 +8,50 @@
 </head>
 <body>
 
+  <!-- ── Navigation Robot Section ── -->
+  <section id="nav-section" class="section section-nav">
+    <canvas id="nav-canvas"></canvas>
+    <div id="nav-robot"></div>
+    <div class="nav-label">
+      <p class="nav-label-line">Navigation Robot</p>
+      <p class="nav-label-sub">LiDAR pathfinding — move your cursor to guide the bot</p>
+    </div>
+    <div class="nav-grid">
+      <div class="content-card card-hero">
+        <h1>Physics Playground</h1>
+        <p>Interactive simulations powered by a custom 2D rigid-body engine, built entirely with vanilla JavaScript. No libraries, no frameworks — just math and pixels.</p>
+      </div>
+      <div class="content-card">
+        <h3>🔧 Custom Engine</h3>
+        <p>Rigid bodies, revolute and pin constraints, spring-damper contacts, and sub-step integration for stability.</p>
+      </div>
+      <div class="content-card">
+        <h3>🤖 Robot Arm</h3>
+        <p>A 3-DOF manipulator using CCD inverse kinematics and PD torque controllers to physically track the cursor.</p>
+      </div>
+      <div class="content-card">
+        <h3>🚗 Terrain Car</h3>
+        <p>Procedural fBm terrain with spring-damper wheel suspension, traction-limited engine, and eye tracking.</p>
+      </div>
+      <div class="content-card card-wide">
+        <h2>Built for Fun</h2>
+        <p>Every simulation on this page runs in real-time using the same physics library. The red robot above navigates around these cards using simulated LiDAR and potential-field planning.</p>
+      </div>
+      <div class="content-card">
+        <h3>📡 LiDAR Sensor</h3>
+        <p>72 rays cast every frame to detect distances to obstacles and section boundaries in real time.</p>
+      </div>
+      <div class="content-card">
+        <h3>🗺️ About Me</h3>
+        <p>Hi, I'm Mathew. I build interactive things on the web for fun. This whole site is a physics experiment.</p>
+      </div>
+      <div class="content-card">
+        <h3>🧭 Path Planning</h3>
+        <p>Vector Field Histogram navigation with attractive and repulsive potential fields for smooth obstacle avoidance.</p>
+      </div>
+    </div>
+  </section>
+
   <!-- ── Robot Arm Section ── -->
   <section id="arm-section" class="section section-arm">
     <svg id="arm-svg" xmlns="http://www.w3.org/2000/svg"></svg>
