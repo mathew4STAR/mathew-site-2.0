@@ -9,19 +9,146 @@ body {
 
 .section {
   width: 100%;
-  height: 1400px;
-  padding: 40px;
-}
-
-.section-one {
   position: relative;
   overflow: hidden;
-  background: #1e40af;
-  color: #ffffff;
 }
 
-.section-two {
-  background: #3b82f6;
+/* ═══════════════════════════════════════════════════════════════
+ *  ARM SECTION
+ * ═══════════════════════════════════════════════════════════════ */
+
+.section-arm {
+  height: 600px;
+  background:
+    radial-gradient(circle at 50% 100%, #131b2e 0%, #0a0f1a 70%);
+  cursor: none;
+}
+
+/* subtle dot grid background */
+.section-arm::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background-image: radial-gradient(rgba(255,255,255,0.03) 1px, transparent 1px);
+  background-size: 28px 28px;
+  pointer-events: none;
+}
+
+#arm-svg {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  z-index: 2;
+}
+
+/* Reach envelope */
+.arm-reach {
+  fill: none;
+  stroke: rgba(0, 212, 255, 0.04);
+  stroke-width: 1;
+  stroke-dasharray: 4 6;
+}
+
+/* Links */
+.arm-link {
+  stroke-width: 14;
+  stroke-linecap: round;
+  stroke: #2a3040;
+  filter: drop-shadow(0 2px 4px rgba(0,0,0,0.4));
+}
+
+.arm-link-0 { stroke: #333b4f; stroke-width: 16; }
+.arm-link-1 { stroke: #2e3545; stroke-width: 13; }
+.arm-link-2 { stroke: #282f3e; stroke-width: 10; }
+
+/* Joints */
+.arm-joint {
+  fill: #1a1f2e;
+  stroke: #00d4ff;
+  stroke-width: 2;
+  filter: drop-shadow(0 0 4px rgba(0,212,255,0.3));
+}
+
+/* End effector */
+.arm-effector {
+  fill: #00d4ff;
+  stroke: none;
+  filter: drop-shadow(0 0 8px rgba(0,212,255,0.6));
+}
+
+/* Target indicator */
+.arm-target {
+  fill: rgba(0, 212, 255, 0.5);
+}
+
+.arm-target-ring {
+  fill: none;
+  stroke: rgba(0, 212, 255, 0.2);
+  stroke-width: 1;
+  stroke-dasharray: 3 4;
+}
+
+/* Base pedestal */
+.arm-base-pedestal {
+  position: absolute;
+  bottom: 30px;
+  left: 50%;
+  transform: translateX(-50%);
+  width: 100px;
+  height: 36px;
+  background: linear-gradient(180deg, #2a3040 0%, #1a1f2e 100%);
+  border-radius: 6px 6px 10px 10px;
+  border: 1.5px solid #3a4050;
+  box-shadow: 0 4px 12px rgba(0,0,0,0.5);
+  z-index: 3;
+}
+
+.arm-base-pedestal::after {
+  content: '';
+  position: absolute;
+  top: 4px;
+  left: 50%;
+  transform: translateX(-50%);
+  width: 30px;
+  height: 3px;
+  background: linear-gradient(90deg, transparent, #00d4ff, transparent);
+  border-radius: 2px;
+  opacity: 0.5;
+}
+
+/* Section label */
+.arm-section-label {
+  position: absolute;
+  top: 28px;
+  left: 36px;
+  z-index: 3;
+  pointer-events: none;
+}
+
+.arm-label-line {
+  margin: 0;
+  font-size: 16px;
+  font-weight: 600;
+  color: rgba(255, 255, 255, 0.25);
+  letter-spacing: 2px;
+  text-transform: uppercase;
+}
+
+.arm-label-sub {
+  margin: 6px 0 0;
+  font-size: 12px;
+  color: rgba(0, 212, 255, 0.3);
+  letter-spacing: 0.5px;
+}
+
+/* ═══════════════════════════════════════════════════════════════
+ *  FOOTER SECTION (Robot Car)
+ * ═══════════════════════════════════════════════════════════════ */
+
+.section-footer {
+  height: 340px;
+  background: #1e40af;
   color: #ffffff;
 }
 
@@ -30,13 +157,6 @@ body {
   inset: 0;
   pointer-events: none;
   z-index: 1;
-}
-
-h1,
-h2 {
-  position: relative;
-  z-index: 2;
-  margin-top: 0;
 }
 
 #terrain-svg {
@@ -57,11 +177,14 @@ h2 {
   stroke-linejoin: round;
 }
 
+/* ── Car ── */
+
 .car {
   position: absolute;
   width: 160px;
   height: 96px;
-  transform: translate(-50%, -50%);
+  transform: translate(-50%, -50%) scale(0.55);
+  transform-origin: center center;
   z-index: 3;
 }
 
@@ -71,18 +194,126 @@ h2 {
   top: 8px;
   width: 120px;
   height: 48px;
-  background: #ef4444;
+  background: linear-gradient(180deg, #3a3f4b 0%, #2a2e38 50%, #1e2128 100%);
   border-radius: 8px;
+  border: 1.5px solid #4a5060;
+  box-shadow:
+    0 2px 8px rgba(0, 0, 0, 0.5),
+    inset 0 1px 0 rgba(255, 255, 255, 0.08);
 }
+
+.body-accent {
+  position: absolute;
+  bottom: 6px;
+  left: 8px;
+  right: 8px;
+  height: 3px;
+  background: linear-gradient(90deg, transparent, #00d4ff, transparent);
+  border-radius: 2px;
+  opacity: 0.6;
+}
+
+/* ── Visor & Eyes ── */
+
+.robot-visor {
+  position: absolute;
+  left: 38px;
+  top: 10px;
+  width: 84px;
+  height: 28px;
+  background: rgba(0, 10, 20, 0.7);
+  border-radius: 14px;
+  border: 1.5px solid rgba(0, 212, 255, 0.35);
+  box-shadow:
+    0 0 10px rgba(0, 212, 255, 0.15),
+    inset 0 0 8px rgba(0, 212, 255, 0.08);
+  display: flex;
+  align-items: center;
+  justify-content: space-evenly;
+  padding: 0 10px;
+  z-index: 4;
+}
+
+.eye {
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  background: radial-gradient(circle at 40% 35%, #0d1520, #060a10);
+  border: 1.5px solid #00d4ff;
+  box-shadow:
+    0 0 6px rgba(0, 212, 255, 0.5),
+    inset 0 0 4px rgba(0, 212, 255, 0.15);
+  position: relative;
+  overflow: hidden;
+}
+
+.pupil {
+  position: absolute;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: radial-gradient(circle at 35% 35%, #00ffff, #0090cc);
+  box-shadow: 0 0 5px #00d4ff, 0 0 2px #00ffff;
+  top: 50%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+  will-change: transform;
+}
+
+/* ── Antenna ── */
+
+.antenna {
+  position: absolute;
+  left: 72px;
+  top: 0px;
+  width: 2px;
+  height: 12px;
+  background: #4a5060;
+  border-radius: 1px;
+  z-index: 5;
+}
+
+.antenna::after {
+  content: '';
+  position: absolute;
+  top: -3px;
+  left: -2.5px;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: #00d4ff;
+  box-shadow: 0 0 6px #00d4ff, 0 0 12px rgba(0, 212, 255, 0.4);
+  animation: antenna-pulse 2s ease-in-out infinite;
+}
+
+@keyframes antenna-pulse {
+  0%, 100% { opacity: 0.6; box-shadow: 0 0 4px #00d4ff; }
+  50%      { opacity: 1;   box-shadow: 0 0 8px #00d4ff, 0 0 16px rgba(0, 212, 255, 0.5); }
+}
+
+/* ── Wheels ── */
 
 .wheel {
   position: absolute;
   width: 44px;
   height: 44px;
   border-radius: 50%;
-  background: #0f172a;
-  border: 4px solid #f8fafc;
+  background: radial-gradient(circle at 45% 40%, #1e2230, #0a0e16);
+  border: 3px solid #3a4050;
   top: 44px;
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.6);
+}
+
+.hub {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+  background: #2a3040;
+  border: 1.5px solid #4a5568;
 }
 
 .wheel-left {
@@ -91,4 +322,37 @@ h2 {
 
 .wheel-right {
   right: 16px;
+}
+
+/* ── Footer Credit ── */
+
+.footer-credit {
+  position: absolute;
+  bottom: 18px;
+  left: 0;
+  right: 0;
+  text-align: center;
+  z-index: 4;
+  pointer-events: none;
+}
+
+.footer-line {
+  margin: 0;
+  font-size: 13px;
+  color: rgba(255, 255, 255, 0.45);
+  letter-spacing: 0.5px;
+  font-weight: 300;
+}
+
+.footer-line strong {
+  color: rgba(255, 255, 255, 0.65);
+  font-weight: 600;
+}
+
+.footer-sub {
+  margin: 4px 0 0;
+  font-size: 11px;
+  color: rgba(0, 212, 255, 0.45);
+  letter-spacing: 1.5px;
+  font-weight: 400;
 }

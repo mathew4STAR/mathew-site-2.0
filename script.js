@@ -1,376 +1,413 @@
-const firstSection = document.getElementById('first-section');
+/* ═══════════════════════════════════════════════════════════════
+ *  Site script — uses SimplePhysicsLib (SP)
+ *  Part A: Robot-car footer
+ *  Part B: 3-DOF robot arm
+ * ═══════════════════════════════════════════════════════════════ */
+
+/* ──────────────────────────────────────────────────────────────
+ *  PART A  —  Robot Car Footer
+ * ────────────────────────────────────────────────────────────── */
+const footerSection = document.getElementById('footer-section');
 const carEl = document.getElementById('car');
+const terrainFillEl = document.getElementById('terrain-fill');
+const terrainLineEl = document.getElementById('terrain-surface');
+const pupilLeftEl = document.getElementById('pupil-left');
+const pupilRightEl = document.getElementById('pupil-right');
 
-const terrainFillPath = document.getElementById('terrain-fill');
-const terrainSurfacePath = document.getElementById('terrain-surface');
-const terrainSeed = Math.random() * 1000;
+let terrainSeed = Math.random() * 1000;
+let terrainSegs = [];
+let footerW = 0, footerH = 0, footerRect = null;
 
-const gravityMetersPerSecond = 9.8;
-const pixelsPerMeter = 90;
-const gravity = gravityMetersPerSecond * pixelsPerMeter;
-
-const wheelRadius = 22;
-const wheelOffsets = [
-  { x: -42, y: 18 },
-  { x: 42, y: 18 }
+const CAR_SCALE = 0.55;
+const WHEEL_R = 22 * CAR_SCALE;
+const WHEEL_OFFSETS = [
+  { x: -42 * CAR_SCALE, y: 18 * CAR_SCALE },
+  { x: 42 * CAR_SCALE, y: 18 * CAR_SCALE }
 ];
 
-const physics = {
-  mass: 12,
-  inertia: 26000,
-  springK: 4000,
-  dampingC: 900,
-  tractionMu: 1.5,
-  engineForce: 2100,
-  sideSlipDamping: 180,
-  maxPenetration: 12,
-  maxSpeed: 600
+const carPhys = {
+  springK: 4000, dampingC: 900, tractionMu: 1.5,
+  engineForce: 2100, maxPen: 12
 };
 
-let cursorX = 0;
-let body = {
-  x: 180,
-  y: 120,
-  angle: 0,
-  vx: 0,
-  vy: 0,
-  omega: 0
+let footerCursorX = 0, footerCursorY = 0;
+let footerHidden = false;
+
+// Car physics world
+const carWorld = new SP.World({
+  gravity: 882, subSteps: 8,
+  linearDamping: 0.92, angularDamping: 0.90, constraintIters: 0
+});
+const carBody = carWorld.addBody(new SP.Body({
+  x: 180, y: 120, mass: 12, inertia: 26000, maxSpeed: 600
+}));
+
+/* Wheel spring-damper contacts */
+function applyWheelContacts(forces, dt) {
+  let grounded = 0, totalN = 0;
+
+  for (const off of WHEEL_OFFSETS) {
+    const wPos = carBody.localToWorld(off);
+    const r = SP.Vec2.rotate(off, carBody.angle);
+    let hadContact = false, support = 0;
+
+    for (const seg of terrainSegs) {
+      const closest = SP.Collision.closestPointOnSegment(wPos, seg.a, seg.b);
+      const sep = SP.Vec2.sub(wPos, closest);
+      const dist = SP.Vec2.length(sep);
+      const pen = Math.min(WHEEL_R - dist, carPhys.maxPen);
+      if (pen <= 0) continue;
+
+      const normal = SP.Vec2.normalize(dist > 1e-6 ? sep : { x: 0, y: -1 });
+      const vPt = carBody.velocityAt(wPos);
+      const vn = SP.Vec2.dot(vPt, normal);
+      const fn = SP.Collision.springDamperForce(pen, vn, carPhys.springK, carPhys.dampingC);
+      if (fn <= 0) continue;
+
+      hadContact = true;
+      support += fn;
+      const fVec = SP.Vec2.scale(normal, fn);
+      carBody.applyForceAt(fVec, wPos);
+    }
+    if (hadContact) { grounded++; totalN += support; }
+  }
+  return { grounded, totalN };
+}
+
+/* Car pre-step: contacts + engine drive */
+carWorld.onPreStep = (dt) => {
+  const contact = applyWheelContacts({}, dt);
+  if (contact.grounded > 0) {
+    const err = footerCursorX - carBody.pos.x;
+    const tgtV = SP.clamp(err * 2.0, -260, 260);
+    const vErr = tgtV - carBody.vel.x;
+    let fx = carBody.mass * vErr * 6;
+    const tLim = carPhys.tractionMu * contact.totalN;
+    fx = SP.clamp(fx, -tLim, tLim);
+    fx = SP.clamp(fx, -carPhys.engineForce * 2, carPhys.engineForce * 2);
+    carBody.applyForce({ x: fx, y: 0 });
+  }
 };
 
-let terrainSegments = [];
-let sectionRect = null;
-let sectionWidth = 0;
-let sectionHeight = 0;
-let lastTime = performance.now();
+/* Car post-step: boundary clamping */
+carWorld.onPostStep = () => {
+  const hw = 50, hh = 30;
+  if (carBody.pos.x < hw) { carBody.pos.x = hw; carBody.vel.x = Math.max(carBody.vel.x, 0); }
+  if (carBody.pos.x > footerW - hw) { carBody.pos.x = footerW - hw; carBody.vel.x = Math.min(carBody.vel.x, 0); }
+  if (carBody.pos.y < hh) { carBody.pos.y = hh; carBody.vel.y = Math.max(carBody.vel.y, 0); }
+  if (carBody.pos.y > footerH - hh) { carBody.pos.y = footerH - hh; carBody.vel.y = 0; }
+};
 
-function clamp(value, min, max) {
-  return Math.max(min, Math.min(max, value));
-}
-
-function vecSub(a, b) {
-  return { x: a.x - b.x, y: a.y - b.y };
-}
-
-function vecAdd(a, b) {
-  return { x: a.x + b.x, y: a.y + b.y };
-}
-
-function vecScale(v, s) {
-  return { x: v.x * s, y: v.y * s };
-}
-
-function dot(a, b) {
-  return a.x * b.x + a.y * b.y;
-}
-
-function length(v) {
-  return Math.hypot(v.x, v.y);
-}
-
-function normalize(v) {
-  const len = length(v);
-  if (len < 1e-6) {
-    return { x: 0, y: -1 };
-  }
-  return { x: v.x / len, y: v.y / len };
-}
-
-function perpendicular(v) {
-  return { x: -v.y, y: v.x };
-}
-
-function rotateLocalToWorld(local, angle) {
-  const cosA = Math.cos(angle);
-  const sinA = Math.sin(angle);
-  return {
-    x: local.x * cosA - local.y * sinA,
-    y: local.x * sinA + local.y * cosA
-  };
-}
-
-/* ── Noise functions for terrain generation ── */
-
-function fract(x) {
-  return x - Math.floor(x);
-}
-
-function hash1D(p) {
-  return fract(Math.sin(p * 127.1 + 311.7) * 43758.5453123);
-}
-
-function valueNoise(x) {
-  const i = Math.floor(x);
-  const f = x - i;
-  // Quintic smoothstep for C2 continuity (no visible seams)
-  const u = f * f * f * (f * (f * 6.0 - 15.0) + 10.0);
-  return hash1D(i) * (1.0 - u) + hash1D(i + 1.0) * u;
-}
-
-function fbmNoise(x, octaves, lacunarity, persistence) {
-  let value = 0;
-  let amplitude = 1;
-  let frequency = 1;
-  let maxAmp = 0;
-  let offset = terrainSeed;
-
-  for (let i = 0; i < octaves; i++) {
-    value += amplitude * valueNoise(x * frequency + offset);
-    maxAmp += amplitude;
-    offset += 97.31;
-    frequency *= lacunarity;
-    amplitude *= persistence;
-  }
-
-  return value / maxAmp;
-}
-
-function closestPointOnSegment(point, a, b) {
-  const ab = vecSub(b, a);
-  const abLenSq = dot(ab, ab);
-  if (abLenSq < 1e-8) {
-    return a;
-  }
-
-  const ap = vecSub(point, a);
-  const t = clamp(dot(ap, ab) / abLenSq, 0, 1);
-  return {
-    x: a.x + ab.x * t,
-    y: a.y + ab.y * t
-  };
-}
-
-function velocityAtPoint(offset) {
-  return {
-    x: body.vx - body.omega * offset.y,
-    y: body.vy + body.omega * offset.x
-  };
-}
-
-function applyForceAtPoint(force, offset, accumulator) {
-  accumulator.fx += force.x;
-  accumulator.fy += force.y;
-  accumulator.tau += offset.x * force.y - offset.y * force.x;
-}
-
+/* Terrain generation */
 function buildTerrain() {
-  sectionRect = firstSection.getBoundingClientRect();
-  sectionWidth = firstSection.clientWidth;
-  sectionHeight = firstSection.clientHeight;
+  footerRect = footerSection.getBoundingClientRect();
+  footerW = footerSection.clientWidth;
+  footerH = footerSection.clientHeight;
 
-  // Terrain layout parameters
-  const baseY = sectionHeight - 180;  // centre line of terrain
-  const amplitude = 110;               // max hill height above baseY
-  const margin = 30;                   // px inset from section edges
-  const numPoints = Math.max(40, Math.ceil(sectionWidth / 22));
-  const noiseScale = 5.5;              // how many "hills" across the width
-
-  // Sample the noise to build terrain points
-  const terrainPoints = [];
-  for (let i = 0; i <= numPoints; i++) {
-    const t = i / numPoints;           // 0 → 1, normalised across width
-    const x = margin + t * (sectionWidth - 2 * margin);
-
-    // FBM: 4 octaves, lacunarity 2, persistence 0.45
-    const n = fbmNoise(t * noiseScale, 4, 2.0, 0.45);
-
-    // Fade edges down so terrain meets the section bottom
-    const edgeFade = Math.min(t * 6, (1 - t) * 6, 1.0);
-
-    const y = baseY - n * amplitude * edgeFade;
-    terrainPoints.push({ x, y });
+  const baseY = footerH - 80, amp = 50, margin = 20;
+  const nPts = Math.max(40, Math.ceil(footerW / 22));
+  const pts = [];
+  for (let i = 0; i <= nPts; i++) {
+    const t = i / nPts;
+    const x = margin + t * (footerW - 2 * margin);
+    const n = SP.Noise.fbm(t * 5.5, terrainSeed, 4, 2.0, 0.45);
+    const edge = Math.min(t * 6, (1 - t) * 6, 1.0);
+    pts.push({ x, y: baseY - n * amp * edge });
   }
 
-  // Build physics segments between adjacent points
-  terrainSegments = [];
-  for (let i = 0; i < terrainPoints.length - 1; i++) {
-    terrainSegments.push({
-      a: terrainPoints[i],
-      b: terrainPoints[i + 1]
+  terrainSegs = [];
+  for (let i = 0; i < pts.length - 1; i++) terrainSegs.push({ a: pts[i], b: pts[i + 1] });
+
+  const btm = footerH + 10;
+  let fill = `M ${pts[0].x} ${btm}`, line = `M ${pts[0].x} ${pts[0].y}`;
+  for (const p of pts) { fill += ` L ${p.x} ${p.y}`; line += ` L ${p.x} ${p.y}`; }
+  fill += ` L ${pts[pts.length - 1].x} ${btm} Z`;
+  terrainFillEl.setAttribute('d', fill);
+  terrainLineEl.setAttribute('d', line);
+
+  const si = Math.min(4, pts.length - 1);
+  carBody.pos.x = pts[si].x;
+  carBody.pos.y = pts[si].y - (WHEEL_OFFSETS[0].y + WHEEL_R);
+  carBody.vel.x = 0; carBody.vel.y = 0;
+  carBody.angle = 0; carBody.omega = 0;
+  footerCursorX = carBody.pos.x;
+}
+
+function renderCar() {
+  carEl.style.left = `${carBody.pos.x}px`;
+  carEl.style.top = `${carBody.pos.y}px`;
+  carEl.style.transform = `translate(-50%,-50%) scale(${CAR_SCALE}) rotate(${carBody.angle}rad)`;
+
+  // Eye tracking
+  const dx = footerCursorX - carBody.pos.x;
+  const dy = footerCursorY - carBody.pos.y;
+  const c = Math.cos(-carBody.angle), s = Math.sin(-carBody.angle);
+  const lx = dx * c - dy * s, ly = dx * s + dy * c;
+  const d = Math.hypot(lx, ly), mx = 3.5;
+  let ox = 0, oy = 0;
+  if (d > 1) { ox = (lx / d) * mx; oy = (ly / d) * mx; }
+  const pt = `translate(calc(-50% + ${ox.toFixed(1)}px), calc(-50% + ${oy.toFixed(1)}px))`;
+  pupilLeftEl.style.transform = pt;
+  pupilRightEl.style.transform = pt;
+}
+
+/* ──────────────────────────────────────────────────────────────
+ *  PART B  —  3-DOF Robot Arm  (physics-based with PD control)
+ * ────────────────────────────────────────────────────────────── */
+const armSection = document.getElementById('arm-section');
+const armSvg = document.getElementById('arm-svg');
+
+// Arm configuration
+const LINK_LENGTHS = [110, 90, 55];   // upper arm, forearm, hand (px)
+const LINK_WIDTH = 14;
+const JOINT_RADIUS = 8;
+
+// Arm base position (updated on resize)
+let armBaseX = 0, armBaseY = 0;
+let armW = 0, armH = 0, armRect = null;
+let armCursorX = 0, armCursorY = 0;
+
+// IK target angles (what CCD produces)
+const ikAngles = [0, 0, 0];
+
+// PD controller gains per joint
+// Tuned so natural freq ≈ 40 rad/s, near-critical damping
+const armPD = [
+  { kp: 120000000, kd: 100000 },   // shoulder
+  { kp: 36000000, kd: 30000 },   // elbow
+  { kp: 7200000, kd: 10000 }    // wrist
+];
+
+// Arm physics world (low gravity for natural droop feel)
+const armWorld = new SP.World({
+  gravity: 120, subSteps: 16,
+  linearDamping: 0.96, angularDamping: 0.92, constraintIters: 16
+});
+
+// Create 3 link bodies (mass decreases toward end)
+const linkMasses = [1.0, 0.6, 0.3];
+function linkInertia(mass, len) { return mass * len * len / 12; }
+
+const armBodies = [];
+const armJoints = [];
+let pinJoint = null;
+
+function buildArm() {
+  armW = armSection.clientWidth;
+  armH = armSection.clientHeight;
+  armRect = armSection.getBoundingClientRect();
+  armBaseX = armW / 2;
+  armBaseY = armH - 60;   // 60px from bottom for pedestal
+
+  // Clear previous
+  armWorld.bodies.length = 0;
+  armWorld.joints.length = 0;
+  armBodies.length = 0;
+  armJoints.length = 0;
+
+  // Create link bodies positioned straight up from base
+  let y = armBaseY;
+  for (let i = 0; i < 3; i++) {
+    const len = LINK_LENGTHS[i];
+    y -= len / 2;
+    const b = armWorld.addBody(new SP.Body({
+      x: armBaseX, y: y,
+      mass: linkMasses[i],
+      inertia: linkInertia(linkMasses[i], len),
+      maxSpeed: 800
+    }));
+    armBodies.push(b);
+    y -= len / 2;
+  }
+
+  // Pin link 0 base to the section
+  pinJoint = armWorld.addJoint(new SP.PinJoint(
+    armBodies[0],
+    { x: 0, y: LINK_LENGTHS[0] / 2 },   // bottom of link 0 in local frame
+    { x: armBaseX, y: armBaseY }          // fixed world point
+  ));
+
+  // Revolute joints connecting links
+  for (let i = 0; i < 2; i++) {
+    const topOfCurr = { x: 0, y: -LINK_LENGTHS[i] / 2 };
+    const botOfNext = { x: 0, y: LINK_LENGTHS[i + 1] / 2 };
+    armJoints.push(armWorld.addJoint(
+      new SP.RevoluteJoint(armBodies[i], topOfCurr, armBodies[i + 1], botOfNext)
+    ));
+  }
+
+  // Reset IK angles
+  ikAngles[0] = 0; ikAngles[1] = 0; ikAngles[2] = 0;
+  armCursorX = armBaseX;
+  armCursorY = armBaseY - 200;
+}
+
+/* CCD Inverse Kinematics */
+function solveCCD(targetX, targetY, iterations) {
+  // Work with absolute angles of each link
+  const angles = armBodies.map(b => b.angle);
+
+  for (let iter = 0; iter < iterations; iter++) {
+    for (let i = 2; i >= 0; i--) {
+      const jointPos = getJointPosition(angles, i);
+      const endPos = getEndEffector(angles);
+
+      const toEnd = { x: endPos.x - jointPos.x, y: endPos.y - jointPos.y };
+      const toTarget = { x: targetX - jointPos.x, y: targetY - jointPos.y };
+
+      const aEnd = Math.atan2(toEnd.y, toEnd.x);
+      const aTarget = Math.atan2(toTarget.y, toTarget.x);
+      let delta = aTarget - aEnd;
+
+      // Normalise to [-π, π]
+      while (delta > Math.PI) delta -= 2 * Math.PI;
+      while (delta < -Math.PI) delta += 2 * Math.PI;
+
+      // Clamp per-iteration rotation
+      delta = SP.clamp(delta, -0.35, 0.35);
+
+      // Apply rotation to this joint AND all children (they're attached)
+      for (let j = i; j < 3; j++) angles[j] += delta;
+    }
+  }
+
+  ikAngles[0] = angles[0];
+  ikAngles[1] = angles[1];
+  ikAngles[2] = angles[2];
+}
+
+/** Get world position of joint i (base of link i). */
+function getJointPosition(angles, jointIdx) {
+  let x = armBaseX, y = armBaseY;
+  for (let i = 0; i < jointIdx; i++) {
+    x += LINK_LENGTHS[i] * Math.sin(angles[i]);
+    y -= LINK_LENGTHS[i] * Math.cos(angles[i]);
+  }
+  return { x, y };
+}
+
+/** Get world position of end effector (tip of last link). */
+function getEndEffector(angles) {
+  let x = armBaseX, y = armBaseY;
+  for (let i = 0; i < 3; i++) {
+    x += LINK_LENGTHS[i] * Math.sin(angles[i]);
+    y -= LINK_LENGTHS[i] * Math.cos(angles[i]);
+  }
+  return { x, y };
+}
+
+/* PD torque controllers — drive bodies toward IK target angles */
+armWorld.onPreStep = (dt) => {
+  for (let i = 0; i < 3; i++) {
+    const body = armBodies[i];
+    const target = ikAngles[i];
+    let err = target - body.angle;
+    while (err > Math.PI) err -= 2 * Math.PI;
+    while (err < -Math.PI) err += 2 * Math.PI;
+
+    const pd = armPD[i];
+    const torque = pd.kp * err - pd.kd * body.omega;
+    body.applyTorque(torque);
+  }
+};
+
+/* Arm SVG rendering */
+function renderArm() {
+  const positions = [{ x: armBaseX, y: armBaseY }];
+  for (let i = 0; i < 3; i++) {
+    const prev = positions[i];
+    const b = armBodies[i];
+    positions.push({
+      x: prev.x + LINK_LENGTHS[i] * Math.sin(b.angle),
+      y: prev.y - LINK_LENGTHS[i] * Math.cos(b.angle)
     });
   }
 
-  // Render terrain as SVG filled polygon + surface stroke
-  const bottomY = sectionHeight + 10;
-  let fillD = `M ${terrainPoints[0].x} ${bottomY}`;
-  let surfaceD = `M ${terrainPoints[0].x} ${terrainPoints[0].y}`;
+  let svg = '';
 
-  for (const pt of terrainPoints) {
-    fillD += ` L ${pt.x} ${pt.y}`;
-    surfaceD += ` L ${pt.x} ${pt.y}`;
+  // Reach envelope hint circle (faint)
+  const totalReach = LINK_LENGTHS[0] + LINK_LENGTHS[1] + LINK_LENGTHS[2];
+  svg += `<circle cx="${armBaseX}" cy="${armBaseY}" r="${totalReach}" class="arm-reach"/>`;
+
+  // Links
+  for (let i = 0; i < 3; i++) {
+    const a = positions[i], b = positions[i + 1];
+    svg += `<line x1="${a.x}" y1="${a.y}" x2="${b.x}" y2="${b.y}" class="arm-link arm-link-${i}"/>`;
   }
 
-  fillD += ` L ${terrainPoints[terrainPoints.length - 1].x} ${bottomY} Z`;
+  // Joints
+  for (let i = 0; i <= 3; i++) {
+    const p = positions[i];
+    const cls = i === 3 ? 'arm-effector' : 'arm-joint';
+    const r = i === 3 ? 6 : JOINT_RADIUS - i;
+    svg += `<circle cx="${p.x}" cy="${p.y}" r="${r}" class="${cls}"/>`;
+  }
 
-  terrainFillPath.setAttribute('d', fillD);
-  terrainSurfacePath.setAttribute('d', surfaceD);
+  // Target indicator
+  svg += `<circle cx="${armCursorX}" cy="${armCursorY}" r="4" class="arm-target"/>`;
+  svg += `<circle cx="${armCursorX}" cy="${armCursorY}" r="12" class="arm-target-ring"/>`;
 
-  // Place car on a flat-ish area near the left side
-  const spawnIdx = Math.min(4, terrainPoints.length - 1);
-  body.x = terrainPoints[spawnIdx].x;
-  body.y = terrainPoints[spawnIdx].y - (wheelOffsets[0].y + wheelRadius);
-  body.vx = 0;
-  body.vy = 0;
-  body.angle = 0;
-  body.omega = 0;
-  cursorX = body.x;
+  armSvg.innerHTML = svg;
 }
 
-function getWheelWorldPosition(localOffset) {
-  const rotated = rotateLocalToWorld(localOffset, body.angle);
-  return vecAdd({ x: body.x, y: body.y }, rotated);
-}
+/* ──────────────────────────────────────────────────────────────
+ *  MAIN LOOP
+ * ────────────────────────────────────────────────────────────── */
+let lastTime = performance.now();
 
-function applyWheelContacts(accumulator, driveDirX) {
-  let groundedWheels = 0;
-  let totalSupportNormal = 0;
-
-  for (const localOffset of wheelOffsets) {
-    const wheelPos = getWheelWorldPosition(localOffset);
-    const r = rotateLocalToWorld(localOffset, body.angle);
-    let wheelHadContact = false;
-    let wheelSupport = 0;
-
-    for (const segment of terrainSegments) {
-      const closest = closestPointOnSegment(wheelPos, segment.a, segment.b);
-      const separation = vecSub(wheelPos, closest);
-      const dist = length(separation);
-      const penetration = Math.min(wheelRadius - dist, physics.maxPenetration);
-
-      if (penetration <= 0) {
-        continue;
-      }
-
-      const normal = normalize(dist > 1e-6 ? separation : { x: 0, y: -1 });
-      const vPoint = velocityAtPoint(r);
-      const vn = dot(vPoint, normal);
-
-      let fn = physics.springK * penetration - physics.dampingC * vn;
-      if (fn < 0) {
-        fn = 0;
-      }
-
-      if (fn <= 0) {
-        continue;
-      }
-
-      wheelHadContact = true;
-      wheelSupport += fn;
-
-      const forceNormal = vecScale(normal, fn);
-      applyForceAtPoint(forceNormal, r, accumulator);
-    }
-
-    if (wheelHadContact) {
-      groundedWheels += 1;
-      totalSupportNormal += wheelSupport;
-    }
-  }
-
-  return {
-    groundedWheels,
-    totalSupportNormal
-  };
-}
-
-function keepBodyInSection() {
-  const halfW = 80;
-  const halfH = 48;
-
-  if (body.x < halfW) {
-    body.x = halfW;
-    body.vx = Math.max(body.vx, 0);
-  }
-  if (body.x > sectionWidth - halfW) {
-    body.x = sectionWidth - halfW;
-    body.vx = Math.min(body.vx, 0);
-  }
-  if (body.y < halfH) {
-    body.y = halfH;
-    body.vy = Math.max(body.vy, 0);
-  }
-  if (body.y > sectionHeight - halfH) {
-    body.y = sectionHeight - halfH;
-    body.vy = 0;
-  }
-}
-
-function render() {
-  carEl.style.left = `${body.x}px`;
-  carEl.style.top = `${body.y}px`;
-  carEl.style.transform = `translate(-50%, -50%) rotate(${body.angle}rad)`;
-}
-
-function stepSimulation(now) {
+function tick(now) {
   const frameDt = Math.min((now - lastTime) / 1000, 0.033);
   lastTime = now;
 
-  const subSteps = 8;
-  const dt = frameDt / subSteps;
+  // Solve IK for arm
+  solveCCD(armCursorX, armCursorY, 12);
 
-  for (let step = 0; step < subSteps; step++) {
-    const horizontalError = cursorX - body.x;
-    const driveDirX = Math.abs(horizontalError) > 4 ? Math.sign(horizontalError) : 0;
+  // Step both worlds
+  carWorld.step(frameDt);
+  armWorld.step(frameDt);
 
-    const forces = {
-      fx: 0,
-      fy: physics.mass * gravity,
-      tau: 0
-    };
+  // Render
+  renderCar();
+  renderArm();
 
-    const contactInfo = applyWheelContacts(forces, driveDirX);
+  requestAnimationFrame(tick);
+}
 
-    if (contactInfo.groundedWheels > 0) {
-      const targetVx = clamp(horizontalError * 2.0, -260, 260);
-      const velocityError = targetVx - body.vx;
-      let controllerFx = physics.mass * velocityError * 6;
+/* ──────────────────────────────────────────────────────────────
+ *  EVENTS & INIT
+ * ────────────────────────────────────────────────────────────── */
 
-      const tractionLimit = physics.tractionMu * contactInfo.totalSupportNormal;
-      controllerFx = clamp(controllerFx, -tractionLimit, tractionLimit);
-      controllerFx = clamp(controllerFx, -physics.engineForce * 2, physics.engineForce * 2);
+/* Cursor tracking for footer */
+function onFooterPointer(e) {
+  footerRect = footerSection.getBoundingClientRect();
+  footerCursorX = SP.clamp(e.clientX - footerRect.left, 0, footerW);
+  footerCursorY = SP.clamp(e.clientY - footerRect.top, 0, footerH);
+}
+document.addEventListener('mousemove', onFooterPointer);
+document.addEventListener('pointermove', onFooterPointer);
 
-      forces.fx += controllerFx;
-    }
+/* Cursor tracking for arm */
+function onArmPointer(e) {
+  armRect = armSection.getBoundingClientRect();
+  armCursorX = SP.clamp(e.clientX - armRect.left, 0, armW);
+  armCursorY = SP.clamp(e.clientY - armRect.top, 0, armH);
+}
+document.addEventListener('mousemove', onArmPointer);
+document.addEventListener('pointermove', onArmPointer);
 
-    body.vx += (forces.fx / physics.mass) * dt;
-    body.vy += (forces.fy / physics.mass) * dt;
-    body.omega += (forces.tau / physics.inertia) * dt;
-
-    // Damping (per sub-step, scaled appropriately)
-    const dampFactor = Math.pow(0.92, dt);
-    body.vx *= dampFactor;
-    body.vy *= dampFactor;
-    body.omega *= Math.pow(0.90, dt);
-
-    // Clamp velocities to prevent runaway
-    const speed = Math.hypot(body.vx, body.vy);
-    if (speed > physics.maxSpeed) {
-      const scale = physics.maxSpeed / speed;
-      body.vx *= scale;
-      body.vy *= scale;
-    }
-
-    body.x += body.vx * dt;
-    body.y += body.vy * dt;
-    body.angle += body.omega * dt;
-
-    keepBodyInSection();
+/* Terrain regen on scroll */
+const footerObserver = new IntersectionObserver((entries) => {
+  for (const entry of entries) {
+    if (!entry.isIntersecting) footerHidden = true;
+    else if (footerHidden) { footerHidden = false; terrainSeed = Math.random() * 1000; buildTerrain(); }
   }
+}, { threshold: 0.05 });
+footerObserver.observe(footerSection);
 
-  render();
-  requestAnimationFrame(stepSimulation);
-}
+/* Resize */
+window.addEventListener('resize', () => { buildTerrain(); buildArm(); });
 
-function updateCursorFromEvent(event) {
-  sectionRect = firstSection.getBoundingClientRect();
-  cursorX = clamp(event.clientX - sectionRect.left, 0, sectionWidth);
-}
-
-document.addEventListener('mousemove', updateCursorFromEvent);
-document.addEventListener('pointermove', updateCursorFromEvent);
-firstSection.addEventListener('mousemove', updateCursorFromEvent);
-firstSection.addEventListener('pointermove', updateCursorFromEvent);
-window.addEventListener('resize', buildTerrain);
-
+/* Boot */
 buildTerrain();
-render();
-requestAnimationFrame(stepSimulation);
+buildArm();
+requestAnimationFrame(tick);
