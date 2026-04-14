@@ -1044,9 +1044,30 @@ footerObserver.observe(footerSection);
 /* Resize */
 window.addEventListener('resize', () => { buildNav(); buildTerrain(); buildArm(); });
 
-/* Boot */
-buildNav();
-buildTerrain();
-buildArm();
-requestAnimationFrame(tick);
+/* Mobile Hamburger Logic */
+const hamburgerBtn = document.getElementById('hamburger-btn');
+const navMenu = document.getElementById('nav-menu');
 
+if (hamburgerBtn && navMenu) {
+  hamburgerBtn.addEventListener('click', () => {
+    navMenu.classList.toggle('open');
+  });
+  
+  navMenu.querySelectorAll('a').forEach(link => {
+    link.addEventListener('click', () => {
+      navMenu.classList.remove('open');
+    });
+  });
+}
+
+/* Boot & Touch Guard */
+document.addEventListener('DOMContentLoaded', () => {
+  const isTouchDevice = window.matchMedia("(hover: none) and (pointer: coarse)").matches;
+  
+  if (!isTouchDevice) {
+    buildNav();
+    buildTerrain();
+    buildArm();
+    requestAnimationFrame(tick);
+  }
+});
