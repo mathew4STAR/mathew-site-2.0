@@ -462,17 +462,17 @@ body {
 }
 
 .nav-logo-collision img {
-  height: 32px;
+  height: 48px;
   object-fit: contain;
 }
 
 .nav-links {
   display: flex;
-  gap: 32px;
+  gap: 40px;
 }
 
 .nav-link-collision {
-  font-size: 14px;
+  font-size: 18px;
   font-weight: 600;
   color: #fff;
   letter-spacing: 1.5px;
@@ -492,7 +492,7 @@ body {
   display: flex;
   flex-direction: column;
   align-items: center;
-  padding: 100px 48px 48px;
+  padding: 140px 48px 80px;
   max-width: 960px;
   margin: 0 auto;
 }
@@ -512,7 +512,7 @@ body {
   align-items: center;
   justify-content: center;
   gap: 24px;
-  margin: 40px 0;
+  margin: 50px 0 50px;
 }
 
 .hero-bubble-collision {
@@ -525,6 +525,7 @@ body {
   max-width: 180px;
   text-align: center;
   line-height: 1.4;
+  margin-bottom: 50px;
 }
 
 .hero-image-collision {
@@ -560,6 +561,26 @@ body {
   display: inline-block;
 }
 
+.hero-btn1-collision {
+  position: relative;
+  left: 0px;
+}
+
+.hero-btn2-collision {
+  position: relative;
+  left: 30px;
+}
+
+.hero-btn3-collision {
+  position: relative;
+  left: 30px;
+}
+
+.hero-btn4-collision {
+  position: relative;
+  left: 0px;
+}
+
 .hero-btn-collision:hover {
   transform: scale(1.05);
 }
@@ -574,15 +595,15 @@ body {
 
 .hero-text-collision {
   margin: 0;
-  font-size: 16px;
-  line-height: 1.6;
+  font-size: 14px;
+  line-height: 1.8;
   color: #e0e0e0;
 }
 
 .hero-text-italic-collision {
   margin: 0;
-  font-size: 16px;
-  line-height: 1.6;
+  font-size: 12px;
+  line-height: 1.8;
   color: #e0e0e0;
   font-style: italic;
 }

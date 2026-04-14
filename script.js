@@ -173,8 +173,8 @@ const ikAngles = [0, 0, 0];
 // PD controller gains per joint
 // Tuned so natural freq ≈ 40 rad/s, near-critical damping
 const armPD = [
-  { kp: 120000000, kd: 100000 },   // shoulder
-  { kp: 36000000, kd: 30000 },   // elbow
+  { kp: 420000000, kd: 400000 },   // shoulder
+  { kp: 66000000, kd: 60000 },   // elbow
   { kp: 7200000, kd: 10000 }    // wrist
 ];
 
