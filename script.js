@@ -158,7 +158,7 @@ const armSection = document.getElementById('arm-section');
 const armSvg = document.getElementById('arm-svg');
 
 // Arm configuration
-const LINK_LENGTHS = [110, 90, 55];   // upper arm, forearm, hand (px)
+const LINK_LENGTHS = [220, 180, 110];   // upper arm, forearm, hand (px)
 const LINK_WIDTH = 14;
 const JOINT_RADIUS = 8;
 
@@ -196,7 +196,7 @@ function buildArm() {
   armW = armSection.clientWidth;
   armH = armSection.clientHeight;
   armRect = armSection.getBoundingClientRect();
-  armBaseX = armW / 2;
+  armBaseX = armW * 0.75;
   armBaseY = armH - 60;   // 60px from bottom for pedestal
 
   // Clear previous
@@ -474,8 +474,11 @@ function buildNav() {
 
   // Cache obstacle rects
   navObstacles = [];
-  const cards = navSection.querySelectorAll('.content-card');
-  for (const el of cards) {
+  const allElements = navSection.querySelectorAll('*');
+  const obstacleEls = Array.from(allElements).filter(el =>
+    Array.from(el.classList).some(cls => cls.endsWith('collision') || cls.endsWith('colliision'))
+  );
+  for (const el of obstacleEls) {
     const r = el.getBoundingClientRect();
     navObstacles.push({
       minX: r.left - navRect.left - OBS_PAD,
@@ -614,7 +617,7 @@ function runAstar() {
   const gr = SP.clamp(Math.floor(navCursorY / cellH), 0, GRID_ROWS - 1);
 
   const N = GRID_COLS * GRID_ROWS;
-  const OBSTACLE_THRESH = 35;
+  const OBSTACLE_THRESH = 20;
   const open = new MinHeap();
   const gScore = new Float32Array(N).fill(Infinity);
   const cameFrom = new Int32Array(N).fill(-1);
@@ -838,30 +841,31 @@ function renderNavBot(lidar) {
   }
 
   // A* global path
-  if (globalPath.length > 1) {
-    navCtx.strokeStyle = 'rgba(0, 255, 120, 0.15)';
-    navCtx.lineWidth = 2;
-    navCtx.setLineDash([6, 4]);
-    navCtx.beginPath();
-    navCtx.moveTo(globalPath[0].x, globalPath[0].y);
-    for (let i = 1; i < globalPath.length; i++) {
-      navCtx.lineTo(globalPath[i].x, globalPath[i].y);
-    }
-    navCtx.stroke();
-    navCtx.setLineDash([]);
-  }
+  // Removed lookahead point and global path visibliy on page, might add that back later
+  // if (globalPath.length > 1) {
+  //   navCtx.strokeStyle = 'rgba(0, 255, 120, 0.15)';
+  //   navCtx.lineWidth = 2;
+  //   navCtx.setLineDash([6, 4]);
+  //   navCtx.beginPath();
+  //   navCtx.moveTo(globalPath[0].x, globalPath[0].y);
+  //   for (let i = 1; i < globalPath.length; i++) {
+  //     navCtx.lineTo(globalPath[i].x, globalPath[i].y);
+  //   }
+  //   navCtx.stroke();
+  //   navCtx.setLineDash([]);
+  // }
 
   // Pure pursuit lookahead point
-  const pursuit = getPursuitTarget();
-  navCtx.fillStyle = 'rgba(0, 255, 120, 0.35)';
-  navCtx.beginPath();
-  navCtx.arc(pursuit.x, pursuit.y, 5, 0, Math.PI * 2);
-  navCtx.fill();
-  navCtx.strokeStyle = 'rgba(0, 255, 120, 0.15)';
-  navCtx.lineWidth = 1;
-  navCtx.beginPath();
-  navCtx.arc(pursuit.x, pursuit.y, 12, 0, Math.PI * 2);
-  navCtx.stroke();
+  // const pursuit = getPursuitTarget();
+  // navCtx.fillStyle = 'rgba(0, 255, 120, 0.35)';
+  // navCtx.beginPath();
+  // navCtx.arc(pursuit.x, pursuit.y, 5, 0, Math.PI * 2);
+  // navCtx.fill();
+  // navCtx.strokeStyle = 'rgba(0, 255, 120, 0.15)';
+  // navCtx.lineWidth = 1;
+  // navCtx.beginPath();
+  // navCtx.arc(pursuit.x, pursuit.y, 12, 0, Math.PI * 2);
+  // navCtx.stroke();
 
   // Lookahead radius (dashed circle around robot)
   navCtx.strokeStyle = 'rgba(0, 255, 120, 0.06)';
@@ -997,8 +1001,8 @@ function onFooterPointer(e) {
   footerCursorX = SP.clamp(e.clientX - footerRect.left, 0, footerW);
   footerCursorY = SP.clamp(e.clientY - footerRect.top, 0, footerH);
 }
-document.addEventListener('mousemove', onFooterPointer);
-document.addEventListener('pointermove', onFooterPointer);
+footerSection.addEventListener('mousemove', onFooterPointer);
+footerSection.addEventListener('pointermove', onFooterPointer);
 
 /* Cursor tracking — arm */
 function onArmPointer(e) {
@@ -1006,8 +1010,8 @@ function onArmPointer(e) {
   armCursorX = SP.clamp(e.clientX - armRect.left, 0, armW);
   armCursorY = SP.clamp(e.clientY - armRect.top, 0, armH);
 }
-document.addEventListener('mousemove', onArmPointer);
-document.addEventListener('pointermove', onArmPointer);
+armSection.addEventListener('mousemove', onArmPointer);
+armSection.addEventListener('pointermove', onArmPointer);
 
 /* Cursor tracking — nav robot */
 function onNavPointer(e) {
@@ -1015,8 +1019,8 @@ function onNavPointer(e) {
   navCursorX = SP.clamp(e.clientX - navRect.left, 0, navW);
   navCursorY = SP.clamp(e.clientY - navRect.top, 0, navH);
 }
-document.addEventListener('mousemove', onNavPointer);
-document.addEventListener('pointermove', onNavPointer);
+navSection.addEventListener('mousemove', onNavPointer);
+navSection.addEventListener('pointermove', onNavPointer);
 
 /* Click robot to toggle SLAM map popup */
 navSection.addEventListener('click', (e) => {

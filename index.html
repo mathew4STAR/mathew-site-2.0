@@ -1,53 +1,64 @@
 <!DOCTYPE html>
 <html lang="en">
+
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Physics Playground</title>
+  <title>Mathew P Hans</title>
+  <link rel="shortcut icon" href="images/favicon.ico" type="image/x-icon">
   <link rel="stylesheet" href="styles.css" />
 </head>
+
 <body>
 
   <!-- ── Navigation Robot Section ── -->
   <section id="nav-section" class="section section-nav">
     <canvas id="nav-canvas"></canvas>
     <div id="nav-robot"></div>
-    <div class="nav-label">
-      <p class="nav-label-line">Navigation Robot</p>
-      <p class="nav-label-sub">LiDAR pathfinding — move your cursor to guide the bot</p>
-    </div>
-    <div class="nav-grid">
-      <div class="content-card card-hero">
-        <h1>Physics Playground</h1>
-        <p>Interactive simulations powered by a custom 2D rigid-body engine, built entirely with vanilla JavaScript. No libraries, no frameworks — just math and pixels.</p>
+    <nav class="top-navbar">
+      <a href="#" onclick="location.reload(); return false;" class="nav-logo-collision">
+        <img src="images/logo.png" alt="Logo" />
+      </a>
+      <div class="nav-links">
+        <a href="#" class="nav-link-collision">HOME</a>
+        <a href="#" class="nav-link-collision">ABOUT</a>
+        <a href="#" class="nav-link-collision">WORKS</a>
       </div>
-      <div class="content-card">
-        <h3>🔧 Custom Engine</h3>
-        <p>Rigid bodies, revolute and pin constraints, spring-damper contacts, and sub-step integration for stability.</p>
+    </nav>
+    <div class="hero-container">
+      <h1 class="hero-title-first-collision">Hellooo I'm</h1>
+      <h1 class="hero-title-second-collision">Mathew</h1>
+
+      <div class="hero-center-row">
+        <div class="hero-bubble-collision">
+          I like to make things, especially robots
+        </div>
+        <div class="hero-image-collision">
+          <img src="images/starreal.png" alt="STAR" />
+        </div>
+        <div class="hero-buttons">
+          <a href="#" class="hero-btn-collision">MAIL</a>
+          <a href="#" class="hero-btn-collision">GITHUB</a>
+          <a href="#" class="hero-btn-collision">LINKEDIN</a>
+          <a href="#" class="hero-btn-collision">GAMES</a>
+        </div>
       </div>
-      <div class="content-card">
-        <h3>🤖 Robot Arm</h3>
-        <p>A 3-DOF manipulator using CCD inverse kinematics and PD torque controllers to physically track the cursor.</p>
-      </div>
-      <div class="content-card">
-        <h3>🚗 Terrain Car</h3>
-        <p>Procedural fBm terrain with spring-damper wheel suspension, traction-limited engine, and eye tracking.</p>
-      </div>
-      <div class="content-card card-wide">
-        <h2>Built for Fun</h2>
-        <p>Every simulation on this page runs in real-time using the same physics library. The red robot above navigates around these cards using simulated LiDAR and potential-field planning.</p>
-      </div>
-      <div class="content-card">
-        <h3>📡 LiDAR Sensor</h3>
-        <p>72 rays cast every frame to detect distances to obstacles and section boundaries in real time.</p>
-      </div>
-      <div class="content-card">
-        <h3>🗺️ About Me</h3>
-        <p>Hi, I'm Mathew. I build interactive things on the web for fun. This whole site is a physics experiment.</p>
-      </div>
-      <div class="content-card">
-        <h3>🧭 Path Planning</h3>
-        <p>Vector Field Histogram navigation with attractive and repulsive potential fields for smooth obstacle avoidance.</p>
+
+      <div class="hero-text-block">
+        <p class="hero-text-collision">I love making robots and other intelligent systems. I also love coding in
+          general, I like making games, apps, applications and anything that includes coding.</p>
+        <p class="hero-text-collision">My primary interest lies in Robotics and AI research, researching and developing
+          AI, Robotic and Automated systems.</p>
+        <p class="hero-text-italic-collision">If you want to work together, want to hire me, or just want to chat feel
+          free to send me a message.</p>
+        <p class="hero-text-collision">I currently work on building interesting projects at my 'company' called <span
+            class="blue-text">STAR</span>, mostly at its AI and Robotics research branch <span
+            class="blue-text">AIR</span>, but I am up to being hired ,to work with other companies and even to
+          freelance.</p>
+        <p class="hero-text-collision">My real name is Mathew P Hans but on the internet I generally go by the name
+          <span class="blue-text">'STAR'</span> - <span class="blue-text">mathew4STAR</span>, <span
+            class="blue-text">STAR GAMES</span> etc....
+        </p>
       </div>
     </div>
   </section>
@@ -56,9 +67,17 @@
   <section id="arm-section" class="section section-arm">
     <svg id="arm-svg" xmlns="http://www.w3.org/2000/svg"></svg>
     <div class="arm-base-pedestal"></div>
-    <div class="arm-section-label">
-      <p class="arm-label-line">Interactive Arm</p>
-      <p class="arm-label-sub">Move your cursor — the arm follows</p>
+    <div class="skills-content">
+      <h2 class="skills-heading">Skills</h2>
+      <p class="skills-text">
+        I work on a lot of different projects, so I learn a lot of different things at varying levels of proficiency. I
+        program mostly in Python, I build AI and ML and DL systems in it with tools like Tensorflow. I also work with a
+        lot of other popular modules and libraries. I also learned the C# programming language for fun and to build
+        Windows applications, but it was mostly for Unity Game Engine. I also do a little bit of competitive programming
+        in C++. I work on a lot of robotics projects, working with a lot of different sensors and actuators and working
+        with Arduino, Raspberry Pi & ROS. I also do a little bit of mobile development in Flutter(Dart).I also use some
+        design tools like Blender and Inkscape.
+      </p>
     </div>
   </section>
 
@@ -90,18 +109,24 @@
           </div>
         </div>
         <div class="antenna"></div>
-        <div class="wheel wheel-left"><div class="hub"></div></div>
-        <div class="wheel wheel-right"><div class="hub"></div></div>
+        <div class="wheel wheel-left">
+          <div class="hub"></div>
+        </div>
+        <div class="wheel wheel-right">
+          <div class="hub"></div>
+        </div>
       </div>
     </div>
 
     <div class="footer-credit">
       <p class="footer-line">Made for fun by <strong>Mathew P Hans</strong></p>
       <p class="footer-sub">Mathew.Star</p>
+      <p class="footer-sub">Source at <a href="https://github.com/mathew4STAR/newsite">GitHub</a></p>
     </div>
   </section>
 
   <script src="simplephysicslib.js"></script>
   <script src="script.js"></script>
 </body>
+
 </html>
