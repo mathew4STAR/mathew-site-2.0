@@ -170,6 +170,114 @@ let armCursorX = 0, armCursorY = 0;
 // IK target angles (what CCD produces)
 const ikAngles = [0, 0, 0];
 
+const DEG = Math.PI / 180;
+
+// Joint limits (relative for elbow/wrist) and passive friction
+const ARM_JOINT_LIMITS = [
+  { min: -160 * DEG, max: 160 * DEG },  // shoulder absolute
+  { min: -150 * DEG, max: 150 * DEG },   // elbow relative to shoulder
+  { min: -120 * DEG, max: 120 * DEG }   // wrist relative to elbow
+];
+
+const armFriction = [
+  { viscous: 180000, coulomb: 220000 },
+  { viscous: 90000, coulomb: 120000 },
+  { viscous: 50000, coulomb: 70000 }
+];
+
+function wrapPi(a) {
+  while (a > Math.PI) a -= 2 * Math.PI;
+  while (a < -Math.PI) a += 2 * Math.PI;
+  return a;
+}
+
+function clampArmAnglesInPlace(angles) {
+  angles[0] = SP.clamp(wrapPi(angles[0]), ARM_JOINT_LIMITS[0].min, ARM_JOINT_LIMITS[0].max);
+  for (let i = 1; i < 3; i++) {
+    const rel = wrapPi(angles[i] - angles[i - 1]);
+    const relClamped = SP.clamp(rel, ARM_JOINT_LIMITS[i].min, ARM_JOINT_LIMITS[i].max);
+    angles[i] = angles[i - 1] + relClamped;
+  }
+}
+
+function normalizeVec(x, y) {
+  const len = Math.hypot(x, y);
+  if (len < 1e-9) return { x: 0, y: -1 };
+  return { x: x / len, y: y / len };
+}
+
+function buildJointPositionsFromAngles(angles) {
+  const pts = [{ x: armBaseX, y: armBaseY }];
+  for (let i = 0; i < 3; i++) {
+    const prev = pts[i];
+    pts.push({
+      x: prev.x + LINK_LENGTHS[i] * Math.sin(angles[i]),
+      y: prev.y - LINK_LENGTHS[i] * Math.cos(angles[i])
+    });
+  }
+  return pts;
+}
+
+function buildAnglesFromJointPositions(pts) {
+  const angles = [0, 0, 0];
+  for (let i = 0; i < 3; i++) {
+    const dx = pts[i + 1].x - pts[i].x;
+    const dy = pts[i + 1].y - pts[i].y;
+    angles[i] = Math.atan2(dx, -dy);
+  }
+  return angles;
+}
+
+function projectJointLimitsOnPositions(pts) {
+  const angles = buildAnglesFromJointPositions(pts);
+  clampArmAnglesInPlace(angles);
+  const rebuilt = buildJointPositionsFromAngles(angles);
+  for (let i = 0; i < 4; i++) {
+    pts[i].x = rebuilt[i].x;
+    pts[i].y = rebuilt[i].y;
+  }
+}
+
+function applyJointLimitTorques() {
+  const limitK = [180000000, 140000000, 90000000];
+  const limitD = [1800000, 1300000, 850000];
+
+  // Shoulder absolute limit
+  {
+    const b0 = armBodies[0];
+    const a0 = b0.angle;
+    if (a0 > ARM_JOINT_LIMITS[0].max) {
+      const pen = a0 - ARM_JOINT_LIMITS[0].max;
+      const tau = -limitK[0] * pen - limitD[0] * Math.max(0, b0.omega);
+      b0.applyTorque(tau);
+    } else if (a0 < ARM_JOINT_LIMITS[0].min) {
+      const pen = ARM_JOINT_LIMITS[0].min - a0;
+      const tau = limitK[0] * pen + limitD[0] * Math.max(0, -b0.omega);
+      b0.applyTorque(tau);
+    }
+  }
+
+  // Elbow + wrist relative limits
+  for (let i = 1; i < 3; i++) {
+    const parent = armBodies[i - 1];
+    const body = armBodies[i];
+    const rel = body.angle - parent.angle;
+    const relOmega = body.omega - parent.omega;
+
+    if (rel > ARM_JOINT_LIMITS[i].max) {
+      const pen = rel - ARM_JOINT_LIMITS[i].max;
+      const tau = -limitK[i] * pen - limitD[i] * Math.max(0, relOmega);
+      body.applyTorque(tau);
+      parent.applyTorque(-tau);
+    } else if (rel < ARM_JOINT_LIMITS[i].min) {
+      const pen = ARM_JOINT_LIMITS[i].min - rel;
+      const tau = limitK[i] * pen + limitD[i] * Math.max(0, -relOmega);
+      body.applyTorque(tau);
+      parent.applyTorque(-tau);
+    }
+  }
+}
+
 // PD controller gains per joint
 // Tuned so natural freq ≈ 40 rad/s, near-critical damping
 const armPD = [
@@ -244,31 +352,32 @@ function buildArm() {
 
 /* CCD Inverse Kinematics */
 function solveCCD(targetX, targetY, iterations) {
-  // Work with absolute angles of each link
-  const angles = armBodies.map(b => b.angle);
+  const angles = ikAngles.slice();
 
   for (let iter = 0; iter < iterations; iter++) {
     for (let i = 2; i >= 0; i--) {
-      const jointPos = getJointPosition(angles, i);
-      const endPos = getEndEffector(angles);
+      const curJoint = getJointPosition(angles, i);
+      const endEffector = getEndEffector(angles);
 
-      const toEnd = { x: endPos.x - jointPos.x, y: endPos.y - jointPos.y };
-      const toTarget = { x: targetX - jointPos.x, y: targetY - jointPos.y };
+      const toEnd = { x: endEffector.x - curJoint.x, y: endEffector.y - curJoint.y };
+      const toTarget = { x: targetX - curJoint.x, y: targetY - curJoint.y };
 
-      const aEnd = Math.atan2(toEnd.y, toEnd.x);
-      const aTarget = Math.atan2(toTarget.y, toTarget.x);
-      let delta = aTarget - aEnd;
+      const distEnd = Math.hypot(toEnd.x, toEnd.y);
+      const distTarget = Math.hypot(toTarget.x, toTarget.y);
+      if (distEnd < 1e-4 || distTarget < 1e-4) continue;
 
-      // Normalise to [-π, π]
-      while (delta > Math.PI) delta -= 2 * Math.PI;
-      while (delta < -Math.PI) delta += 2 * Math.PI;
+      const angE = Math.atan2(toEnd.x, -toEnd.y);
+      const angT = Math.atan2(toTarget.x, -toTarget.y);
+      let diff = angT - angE;
+      while (diff > Math.PI) diff -= 2 * Math.PI;
+      while (diff < -Math.PI) diff += 2 * Math.PI;
 
-      // Clamp per-iteration rotation
-      delta = SP.clamp(delta, -0.35, 0.35);
-
-      // Apply rotation to this joint AND all children (they're attached)
-      for (let j = i; j < 3; j++) angles[j] += delta;
+      angles[i] += diff;
+      clampArmAnglesInPlace(angles);
     }
+
+    const finalEff = getEndEffector(angles);
+    if (Math.hypot(finalEff.x - targetX, finalEff.y - targetY) < 0.75) break;
   }
 
   ikAngles[0] = angles[0];
@@ -301,14 +410,21 @@ armWorld.onPreStep = (dt) => {
   for (let i = 0; i < 3; i++) {
     const body = armBodies[i];
     const target = ikAngles[i];
-    let err = target - body.angle;
-    while (err > Math.PI) err -= 2 * Math.PI;
-    while (err < -Math.PI) err += 2 * Math.PI;
+    let err = wrapPi(target - body.angle);
 
     const pd = armPD[i];
-    const torque = pd.kp * err - pd.kd * body.omega;
+    const jointOmega = i === 0 ? body.omega : (body.omega - armBodies[i - 1].omega);
+    const friction = -armFriction[i].viscous * jointOmega
+      - armFriction[i].coulomb * Math.tanh(jointOmega / 0.35);
+    const torque = pd.kp * err - pd.kd * body.omega + friction;
     body.applyTorque(torque);
   }
+
+  applyJointLimitTorques();
+};
+
+armWorld.onPostStep = () => {
+  for (let i = 0; i < 3; i++) ikAngles[i] = wrapPi(ikAngles[i]);
 };
 
 /* Arm SVG rendering */
@@ -981,7 +1097,7 @@ function tick(now) {
   const frameDt = Math.min((now - lastTime) / 1000, 0.033);
   lastTime = now;
 
-  solveCCD(armCursorX, armCursorY, 12);
+  solveCCD(armCursorX, armCursorY, 14);
   carWorld.step(frameDt);
   armWorld.step(frameDt);
   updateNavRobot(frameDt);
@@ -1052,7 +1168,7 @@ if (hamburgerBtn && navMenu) {
   hamburgerBtn.addEventListener('click', () => {
     navMenu.classList.toggle('open');
   });
-  
+
   navMenu.querySelectorAll('a').forEach(link => {
     link.addEventListener('click', () => {
       navMenu.classList.remove('open');
@@ -1063,7 +1179,7 @@ if (hamburgerBtn && navMenu) {
 /* Boot & Touch Guard */
 document.addEventListener('DOMContentLoaded', () => {
   const isTouchDevice = window.matchMedia("(hover: none) and (pointer: coarse)").matches;
-  
+
   if (!isTouchDevice) {
     buildNav();
     buildTerrain();
