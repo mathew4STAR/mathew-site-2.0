@@ -504,6 +504,7 @@ const REPEL_DIST = 80;
 const REPEL_K = 3.0;
 
 // ── Robot state ──
+const trueBot = { x: 60, y: 60, angle: 0, vx: 0, vy: 0 };
 const navBot = { x: 60, y: 60, angle: 0, vx: 0, vy: 0 };
 let navW = 0, navH = 0, navRect = null;
 let navCursorX = 0, navCursorY = 0;
@@ -604,8 +605,12 @@ function buildNav() {
     });
   }
 
-  navBot.x = 60; navBot.y = navH - 60;
+  trueBot.x = 60; trueBot.y = navH - 60;
+  trueBot.vx = 0; trueBot.vy = 0;
+  trueBot.angle = 0;
+  navBot.x = trueBot.x; navBot.y = trueBot.y;
   navBot.vx = 0; navBot.vy = 0;
+  navBot.angle = trueBot.angle;
   navCursorX = navW / 2;
   navCursorY = navH / 2;
   globalPath = [];
@@ -632,7 +637,7 @@ function rayAABB(ox, oy, dx, dy, minX, minY, maxX, maxY) {
 /* ── Cast LiDAR (kept from before) ── */
 function castLidar() {
   const distances = new Float32Array(LIDAR_RAYS);
-  const rx = navBot.x, ry = navBot.y;
+  const rx = trueBot.x, ry = trueBot.y;
   for (let i = 0; i < LIDAR_RAYS; i++) {
     const angle = (i / LIDAR_RAYS) * Math.PI * 2;
     const dx = Math.cos(angle), dy = Math.sin(angle);
@@ -811,6 +816,27 @@ function getPursuitTarget() {
 function updateNavRobot(dt) {
   const lidar = castLidar();
 
+  // ── 0. SLAM Scan Matching (Localizer) ──
+  // navBot holds odometry projection from last frame. Align to map.
+  let bestScore = -1, bestX = navBot.x, bestY = navBot.y;
+  for (let ox = -8; ox <= 8; ox += 2) {
+    for (let oy = -8; oy <= 8; oy += 2) {
+      const cx = navBot.x + ox, cy = navBot.y + oy;
+      let score = 0;
+      for (let i = 0; i < LIDAR_RAYS; i++) {
+        if (lidar[i] >= LIDAR_RANGE - 1) continue;
+        const a = (i / LIDAR_RAYS) * Math.PI * 2;
+        const c = Math.floor((cx + lidar[i] * Math.cos(a)) / cellW);
+        const r = Math.floor((cy + lidar[i] * Math.sin(a)) / cellH);
+        if (c >= 0 && c < GRID_COLS && r >= 0 && r < GRID_ROWS) {
+          score += globalCostmap[r * GRID_COLS + c];
+        }
+      }
+      if (score > bestScore) { bestScore = score; bestX = cx; bestY = cy; }
+    }
+  }
+  if (bestScore > 0) { navBot.x = bestX; navBot.y = bestY; }
+
   // ── 1. SLAM: update costmaps from lidar ──
   updateGlobalCostmap(lidar);
   updateLocalCostmap(lidar);
@@ -884,37 +910,44 @@ function updateNavRobot(dt) {
 
   // ── 5. Motion update ──
   const alpha = 1 - Math.exp(-6 * dt);
-  navBot.vx += (targetVx - navBot.vx) * alpha;
-  navBot.vy += (targetVy - navBot.vy) * alpha;
-  navBot.x += navBot.vx * dt;
-  navBot.y += navBot.vy * dt;
+  
+  trueBot.vx += (targetVx - trueBot.vx) * alpha;
+  trueBot.vy += (targetVy - trueBot.vy) * alpha;
+  trueBot.x += trueBot.vx * dt;
+  trueBot.y += trueBot.vy * dt;
 
-  navBot.x = SP.clamp(navBot.x, ROBOT_R, navW - ROBOT_R);
-  navBot.y = SP.clamp(navBot.y, ROBOT_R, navH - ROBOT_R);
+  trueBot.x = SP.clamp(trueBot.x, ROBOT_R, navW - ROBOT_R);
+  trueBot.y = SP.clamp(trueBot.y, ROBOT_R, navH - ROBOT_R);
 
-  // Hard collision
   for (const obs of navObstacles) {
-    if (navBot.x > obs.minX && navBot.x < obs.maxX &&
-      navBot.y > obs.minY && navBot.y < obs.maxY) {
-      const dL = navBot.x - obs.minX, dR = obs.maxX - navBot.x;
-      const dT = navBot.y - obs.minY, dB = obs.maxY - navBot.y;
+    if (trueBot.x > obs.minX && trueBot.x < obs.maxX &&
+      trueBot.y > obs.minY && trueBot.y < obs.maxY) {
+      const dL = trueBot.x - obs.minX, dR = obs.maxX - trueBot.x;
+      const dT = trueBot.y - obs.minY, dB = obs.maxY - trueBot.y;
       const m = Math.min(dL, dR, dT, dB);
-      if (m === dL) navBot.x = obs.minX;
-      else if (m === dR) navBot.x = obs.maxX;
-      else if (m === dT) navBot.y = obs.minY;
-      else navBot.y = obs.maxY;
+      if (m === dL) trueBot.x = obs.minX;
+      else if (m === dR) trueBot.x = obs.maxX;
+      else if (m === dT) trueBot.y = obs.minY;
+      else trueBot.y = obs.maxY;
     }
   }
 
-  // Heading
-  const speed = Math.hypot(navBot.vx, navBot.vy);
+  const speed = Math.hypot(trueBot.vx, trueBot.vy);
   if (speed > 2) {
-    const targetA = Math.atan2(navBot.vy, navBot.vx);
-    let diff = targetA - navBot.angle;
+    const targetA = Math.atan2(trueBot.vy, trueBot.vx);
+    let diff = targetA - trueBot.angle;
     while (diff > Math.PI) diff -= 2 * Math.PI;
     while (diff < -Math.PI) diff += 2 * Math.PI;
-    navBot.angle += diff * Math.min(1, 8 * dt);
+    trueBot.angle += diff * Math.min(1, 8 * dt);
   }
+
+  // Odometry update for SLAM estimate (Simulating Wheel Encoders)
+  // We use the true physical velocity which naturally stops when the robot hits a wall.
+  navBot.vx = trueBot.vx;
+  navBot.vy = trueBot.vy;
+  navBot.x += navBot.vx * dt;
+  navBot.y += navBot.vy * dt;
+  navBot.angle = trueBot.angle;
 
   // ── 6. Render ──
   renderNavBot(lidar);
@@ -927,7 +960,7 @@ function updateNavRobot(dt) {
 
 function renderNavBot(lidar) {
   navCtx.clearRect(0, 0, navW, navH);
-  const rx = navBot.x, ry = navBot.y;
+  const rx = trueBot.x, ry = trueBot.y;
 
   // Lidar range circle
   navCtx.strokeStyle = 'rgba(255, 60, 60, 0.04)';
@@ -1000,17 +1033,26 @@ function renderNavBot(lidar) {
   navCtx.moveTo(navCursorX, navCursorY - 10); navCtx.lineTo(navCursorX, navCursorY + 10);
   navCtx.stroke();
 
-  // Robot glow
+  // Robot glow (true position)
   const glow = navCtx.createRadialGradient(rx, ry, 0, rx, ry, 24);
   glow.addColorStop(0, 'rgba(255, 50, 50, 0.12)');
   glow.addColorStop(1, 'rgba(255, 50, 50, 0)');
   navCtx.fillStyle = glow;
   navCtx.beginPath(); navCtx.arc(rx, ry, 24, 0, Math.PI * 2); navCtx.fill();
 
+  // SLAM Estimated Position Ghost (navBot)
+  navCtx.strokeStyle = 'rgba(100, 200, 255, 0.5)';
+  navCtx.lineWidth = 1;
+  navCtx.beginPath();
+  navCtx.arc(navBot.x, navBot.y, ROBOT_R, 0, Math.PI * 2);
+  navCtx.stroke();
+  navCtx.fillStyle = 'rgba(100, 200, 255, 0.15)';
+  navCtx.fill();
+
   // Robot DOM
   navRobotEl.style.left = `${rx}px`;
   navRobotEl.style.top = `${ry}px`;
-  navRobotEl.style.transform = `translate(-50%, -50%) rotate(${navBot.angle + Math.PI / 2}rad)`;
+  navRobotEl.style.transform = `translate(-50%, -50%) rotate(${trueBot.angle + Math.PI / 2}rad)`;
 }
 
 /* ── Map Popup Rendering ── */
@@ -1018,8 +1060,8 @@ function renderMapPopup() {
   if (!mapPopupOpen) return;
 
   // Position above robot
-  mapPopupEl.style.left = `${navBot.x}px`;
-  mapPopupEl.style.top = `${navBot.y - 24}px`;
+  mapPopupEl.style.left = `${trueBot.x}px`;
+  mapPopupEl.style.top = `${trueBot.y - 24}px`;
 
   // ── Global costmap ──
   mapGlobalCtx.fillStyle = '#0a0e14';
@@ -1054,11 +1096,17 @@ function renderMapPopup() {
     mapGlobalCtx.stroke();
   }
 
-  // Robot on global map
-  const rmx = (navBot.x / navW) * mapGlobalCanvas.width;
-  const rmy = (navBot.y / navH) * mapGlobalCanvas.height;
+  // True robot on global map
+  const rmx = (trueBot.x / navW) * mapGlobalCanvas.width;
+  const rmy = (trueBot.y / navH) * mapGlobalCanvas.height;
   mapGlobalCtx.fillStyle = '#ff4040';
   mapGlobalCtx.beginPath(); mapGlobalCtx.arc(rmx, rmy, 3, 0, Math.PI * 2); mapGlobalCtx.fill();
+
+  // SLAM robot on global map
+  const emx = (navBot.x / navW) * mapGlobalCanvas.width;
+  const emy = (navBot.y / navH) * mapGlobalCanvas.height;
+  mapGlobalCtx.fillStyle = '#00ff88';
+  mapGlobalCtx.beginPath(); mapGlobalCtx.arc(emx, emy, 2.5, 0, Math.PI * 2); mapGlobalCtx.fill();
 
   // Cursor on global map
   const cmx = (navCursorX / navW) * mapGlobalCanvas.width;
@@ -1143,7 +1191,7 @@ navSection.addEventListener('click', (e) => {
   const rect = navSection.getBoundingClientRect();
   const cx = e.clientX - rect.left;
   const cy = e.clientY - rect.top;
-  if (Math.hypot(cx - navBot.x, cy - navBot.y) < 22) {
+  if (Math.hypot(cx - trueBot.x, cy - trueBot.y) < 22) {
     toggleMapPopup();
   }
 });
