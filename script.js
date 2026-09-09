@@ -4,6 +4,8 @@
  *  Part B: 3-DOF robot arm
  * ═══════════════════════════════════════════════════════════════ */
 
+let globalScale = 1.0;
+
 /* ──────────────────────────────────────────────────────────────
  *  PART A  —  Robot Car Footer
  * ────────────────────────────────────────────────────────────── */
@@ -18,9 +20,9 @@ let terrainSeed = Math.random() * 1000;
 let terrainSegs = [];
 let footerW = 0, footerH = 0, footerRect = null;
 
-const CAR_SCALE = 0.55;
-const WHEEL_R = 22 * CAR_SCALE;
-const WHEEL_OFFSETS = [
+let CAR_SCALE = 0.55;
+let WHEEL_R = 22 * CAR_SCALE;
+let WHEEL_OFFSETS = [
   { x: -42 * CAR_SCALE, y: 18 * CAR_SCALE },
   { x: 42 * CAR_SCALE, y: 18 * CAR_SCALE }
 ];
@@ -91,7 +93,7 @@ carWorld.onPreStep = (dt) => {
 
 /* Car post-step: boundary clamping */
 carWorld.onPostStep = () => {
-  const hw = 50, hh = 30;
+  const hw = 50 * globalScale, hh = 30 * globalScale;
   if (carBody.pos.x < hw) { carBody.pos.x = hw; carBody.vel.x = Math.max(carBody.vel.x, 0); }
   if (carBody.pos.x > footerW - hw) { carBody.pos.x = footerW - hw; carBody.vel.x = Math.min(carBody.vel.x, 0); }
   if (carBody.pos.y < hh) { carBody.pos.y = hh; carBody.vel.y = Math.max(carBody.vel.y, 0); }
@@ -104,8 +106,8 @@ function buildTerrain() {
   footerW = footerSection.clientWidth;
   footerH = footerSection.clientHeight;
 
-  const baseY = footerH - 80, amp = 50, margin = 20;
-  const nPts = Math.max(40, Math.ceil(footerW / 22));
+  const baseY = footerH - 80 * globalScale, amp = 50 * globalScale, margin = 20 * globalScale;
+  const nPts = Math.max(40, Math.ceil(footerW / (22 * globalScale)));
   const pts = [];
   for (let i = 0; i <= nPts; i++) {
     const t = i / nPts;
@@ -158,9 +160,9 @@ const armSection = document.getElementById('arm-section');
 const armSvg = document.getElementById('arm-svg');
 
 // Arm configuration
-const LINK_LENGTHS = [220, 180, 110];   // upper arm, forearm, hand (px)
-const LINK_WIDTH = 14;
-const JOINT_RADIUS = 8;
+let LINK_LENGTHS = [220, 180, 110];   // upper arm, forearm, hand (px)
+let LINK_WIDTH = 14;
+let JOINT_RADIUS = 8;
 
 // Arm base position (updated on resize)
 let armBaseX = 0, armBaseY = 0;
@@ -305,7 +307,7 @@ function buildArm() {
   armH = armSection.clientHeight;
   armRect = armSection.getBoundingClientRect();
   armBaseX = armW * 0.75;
-  armBaseY = armH - 60;   // 60px from bottom for pedestal
+  armBaseY = armH - 60 * globalScale;   // 60px from bottom for pedestal
 
   // Clear previous
   armWorld.bodies.length = 0;
@@ -455,13 +457,13 @@ function renderArm() {
   for (let i = 0; i <= 3; i++) {
     const p = positions[i];
     const cls = i === 3 ? 'arm-effector' : 'arm-joint';
-    const r = i === 3 ? 6 : JOINT_RADIUS - i;
+    const r = i === 3 ? 6 * globalScale : JOINT_RADIUS - i * globalScale;
     svg += `<circle cx="${p.x}" cy="${p.y}" r="${r}" class="${cls}"/>`;
   }
 
   // Target indicator
-  svg += `<circle cx="${armCursorX}" cy="${armCursorY}" r="4" class="arm-target"/>`;
-  svg += `<circle cx="${armCursorX}" cy="${armCursorY}" r="12" class="arm-target-ring"/>`;
+  svg += `<circle cx="${armCursorX}" cy="${armCursorY}" r="${4 * globalScale}" class="arm-target"/>`;
+  svg += `<circle cx="${armCursorX}" cy="${armCursorY}" r="${12 * globalScale}" class="arm-target-ring"/>`;
 
   armSvg.innerHTML = svg;
 }
@@ -476,10 +478,10 @@ const navCtx = navCanvas.getContext('2d');
 
 // ── LiDAR configuration ──
 const LIDAR_RAYS = 72;
-const LIDAR_RANGE = 250;
-const ROBOT_R = 14;
-const OBS_PAD = 12;
-const NAV_MAX_SPEED = 160;
+let LIDAR_RANGE = 250;
+let ROBOT_R = 14;
+let OBS_PAD = 12;
+let NAV_MAX_SPEED = 160;
 
 // ── Costmap configuration ──
 const GRID_COLS = 24;            // fixed cell count (cell size scales with section)
@@ -488,7 +490,7 @@ let cellW = 0, cellH = 0;
 const globalCostmap = new Uint8Array(GRID_COLS * GRID_ROWS);  // 0=free → 100=occupied
 
 const LOCAL_GRID = 10;          // 10×10 local grid
-const LOCAL_RANGE = 120;         // px radius around robot
+let LOCAL_RANGE = 120;         // px radius around robot
 const localCostmap = new Uint8Array(LOCAL_GRID * LOCAL_GRID);
 
 // ── A* pathfinding ──
@@ -497,10 +499,10 @@ let lastPathTime = 0;
 const PATH_INTERVAL = 250;       // replan every 250ms
 
 // ── Pure Pursuit ──
-const LOOKAHEAD = 80;            // px lookahead on path
+let LOOKAHEAD = 80;            // px lookahead on path
 
 // ── VFH (local planner) ──
-const REPEL_DIST = 80;
+let REPEL_DIST = 80;
 const REPEL_K = 3.0;
 
 // ── Robot state ──
@@ -604,7 +606,7 @@ function buildNav() {
     });
   }
 
-  navBot.x = 60; navBot.y = navH - 60;
+  navBot.x = 60 * globalScale; navBot.y = navH - 60 * globalScale;
   navBot.vx = 0; navBot.vy = 0;
   navCursorX = navW / 2;
   navCursorY = navH / 2;
@@ -1157,8 +1159,40 @@ const footerObserver = new IntersectionObserver((entries) => {
 }, { threshold: 0.05 });
 footerObserver.observe(footerSection);
 
+/* ──────────────────────────────────────────────────────────────
+ *  DYNAMIC SIZING
+ * ────────────────────────────────────────────────────────────── */
+function calcSizes() {
+  const dvh = window.innerHeight / 100;
+  globalScale = Math.max(0.4, Math.min(1.8, dvh / 9.0));
+
+  CAR_SCALE = 0.55 * globalScale;
+  WHEEL_R = 22 * CAR_SCALE;
+  WHEEL_OFFSETS = [
+    { x: -42 * CAR_SCALE, y: 18 * CAR_SCALE },
+    { x: 42 * CAR_SCALE, y: 18 * CAR_SCALE }
+  ];
+
+  LINK_LENGTHS = [220 * globalScale, 180 * globalScale, 110 * globalScale];
+  LINK_WIDTH = 14 * globalScale;
+  JOINT_RADIUS = 8 * globalScale;
+
+  LIDAR_RANGE = 250 * globalScale;
+  ROBOT_R = 14 * globalScale;
+  OBS_PAD = 12 * globalScale;
+  NAV_MAX_SPEED = 160 * globalScale;
+  LOCAL_RANGE = 120 * globalScale;
+  LOOKAHEAD = 80 * globalScale;
+  REPEL_DIST = 80 * globalScale;
+}
+
 /* Resize */
-window.addEventListener('resize', () => { buildNav(); buildTerrain(); buildArm(); });
+window.addEventListener('resize', () => { 
+  calcSizes();
+  buildNav(); 
+  buildTerrain(); 
+  buildArm(); 
+});
 
 /* Mobile Hamburger Logic */
 const hamburgerBtn = document.getElementById('hamburger-btn');
@@ -1181,6 +1215,7 @@ document.addEventListener('DOMContentLoaded', () => {
   const isTouchDevice = window.matchMedia("(hover: none) and (pointer: coarse)").matches;
 
   if (!isTouchDevice) {
+    calcSizes();
     buildNav();
     buildTerrain();
     buildArm();
