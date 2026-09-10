@@ -9,23 +9,33 @@ canvas.height = height;
 /* ═══════════════════════════════════════════════
    GLOBAL PARAMETERS
 ═══════════════════════════════════════════════ */
-const ANTS_PER_SPECIES = 200;
-const SENSOR_ANGLE     = Math.PI / 4;
-const SENSOR_DIST      = 20;
-const DECAY_HOME       = 0.995;
-const DECAY_FOOD       = 0.997;
-const DECAY_TERR       = 0.999;
-const GRID_SCALE       = 4;      // pheromone grid
-const SPATIAL_CELL     = 50;     // spatial hash cell size
+const ANTS_PER_SPECIES = 500;
+const SENSOR_ANGLE = Math.PI / 4;
+const SENSOR_DIST = 20;
+const DECAY_HOME = 0.995;
+const DECAY_FOOD = 0.997;
+const DECAY_TERR = 0.999;
+const DECAY_TRAIL = 0.996;
+const GRID_SCALE = 4;      // pheromone grid
+const SPATIAL_CELL = 50;     // spatial hash cell size
+const FIGHT_CHANCE = 0.08;  // keeps combat from wiping everyone out too fast
+
+// Cursor / light repellent
+let cursorX = width * 0.5, cursorY = height * 0.5;
+let cursorActive = false;
+const CURSOR_REPEL_RADIUS = 140;
+const CURSOR_REPEL_STRENGTH = 0.95; // steer strength multiplier near cursor
+const CURSOR_GLOW_RADIUS = 60;
 
 /* ═══════════════════════════════════════════════
    PHEROMONE GRIDS  (Home, Food, Territory)
 ═══════════════════════════════════════════════ */
-let gridW = Math.ceil(width  / GRID_SCALE);
+let gridW = Math.ceil(width / GRID_SCALE);
 let gridH = Math.ceil(height / GRID_SCALE);
 let phHome = new Float32Array(gridW * gridH);
 let phFood = new Float32Array(gridW * gridH);
 let phTerr = new Float32Array(gridW * gridH);   // Species B territory
+let phTrail = new Float32Array(gridW * gridH);  // trails left by Species A
 
 function getPh(grid, x, y) {
   const gx = Math.floor(x / GRID_SCALE);
@@ -42,10 +52,15 @@ function setPh(grid, x, y, amount) {
   grid[idx] = Math.max(grid[idx], amount); // gradient, not sum
 }
 
+// Simple helper to lightly paint a trail value (keeps peaks but allows blending)
+function paintTrail(x, y, amount) {
+  setPh(phTrail, x, y, amount);
+}
+
 /* ═══════════════════════════════════════════════
    SPATIAL HASH  (avoids O(n²) neighbour search)
 ═══════════════════════════════════════════════ */
-let spatialCols = Math.ceil(width  / SPATIAL_CELL);
+let spatialCols = Math.ceil(width / SPATIAL_CELL);
 let spatialRows = Math.ceil(height / SPATIAL_CELL);
 let spatialGrid = [];
 
@@ -77,9 +92,10 @@ function getNearby(x, y) {
 }
 
 /* ═══════════════════════════════════════════════
-   NEST  (Species B only)
+   NEST  (Species B — bottom-right)  &  NEST C  (top-left)
 ═══════════════════════════════════════════════ */
 const nest = { x: width - 100, y: height - 100, radius: 40 };
+const nestC = { x: 100, y: 100, radius: 35 };
 
 /* ═══════════════════════════════════════════════
    FOOD SOURCES
@@ -87,17 +103,17 @@ const nest = { x: width - 100, y: height - 100, radius: 40 };
 let foods = [];
 
 function spawnFood() {
-  if (foods.length < 6) {
+  if (foods.length < 10) {  // more food on screen
     foods.push({
-      x: Math.random() * (width  - 160) + 80,
+      x: Math.random() * (width - 160) + 80,
       y: Math.random() * (height - 160) + 80,
-      radius: 12 + Math.random() * 14
+      radius: 14 + Math.random() * 16
     });
   }
 }
 
-setInterval(spawnFood, 3500);
-spawnFood(); spawnFood(); spawnFood(); // start with a few
+setInterval(spawnFood, 1800); // faster spawn rate
+spawnFood(); spawnFood(); spawnFood(); spawnFood(); spawnFood(); // start with more
 
 /* ═══════════════════════════════════════════════
    ANT CLASS
@@ -113,29 +129,33 @@ class Ant {
 
     /* --- per-species tuning --- */
     if (species === 'A') {
-      this.speed    = 2.2;
-      this.wander   = 0.25;
-      this.hp       = 60;
-      this.dmg      = 12;
-      this.turnSpd  = 0.18;
-      this.color    = 'rgba(255, 80, 80, 0.85)';
+      this.speed = 2.8;  // fast
+      this.wander = 0.22;
+      this.hp = 180;  // very tanky
+      this.dmg = 22;   // devastating damage
+      this.turnSpd = 0.2;
+      this.color = 'rgba(255, 100, 100, 0.75)'; // red, softer on navy
     } else if (species === 'B') {
-      this.speed    = 1.3;
-      this.wander   = 0.15;
-      this.hp       = 120;
-      this.dmg      = 8;
-      this.turnSpd  = 0.12;
-      this.color    = 'rgba(80, 140, 255, 0.85)';
-      this.hasFood    = false;
+      this.speed = 1.3;
+      this.wander = 0.15;
+      this.hp = 175;
+      this.dmg = 8;
+      this.turnSpd = 0.12;
+      this.color = 'rgba(120, 180, 255, 0.75)'; // light blue on navy
+      this.hasFood = false;
       this.homeEnergy = 255;
       this.foodEnergy = 0;
     } else {
-      this.speed    = 3.0;
-      this.wander   = 0.7;
-      this.hp       = 30;
-      this.dmg      = 4;
-      this.turnSpd  = 0.28;
-      this.color    = 'rgba(255, 230, 50, 0.85)';
+      // Species C
+      this.speed = 3.2;
+      this.wander = 0.65;
+      this.hp = 50;
+      this.dmg = 4;
+      this.turnSpd = 0.28;
+      this.color = 'rgba(255, 235, 90, 0.75)'; // yellow, softer on navy
+      this.hasFood = false;
+      this.homeEnergy = 255;
+      this.foodEnergy = 0;
     }
 
     /* Boids state for Species A */
@@ -147,30 +167,30 @@ class Ant {
   steerTo(targetAngle, strength) {
     let diff = targetAngle - this.angle;
     while (diff < -Math.PI) diff += Math.PI * 2;
-    while (diff >  Math.PI) diff -= Math.PI * 2;
+    while (diff > Math.PI) diff -= Math.PI * 2;
     this.angle += diff * strength;
   }
 
   /* ---- helper: sample pheromone and steer ---- */
   senseAndSteer(grid) {
     const L = getPh(grid, this.x + Math.cos(this.angle - SENSOR_ANGLE) * SENSOR_DIST,
-                          this.y + Math.sin(this.angle - SENSOR_ANGLE) * SENSOR_DIST);
+      this.y + Math.sin(this.angle - SENSOR_ANGLE) * SENSOR_DIST);
     const C = getPh(grid, this.x + Math.cos(this.angle) * SENSOR_DIST,
-                          this.y + Math.sin(this.angle) * SENSOR_DIST);
+      this.y + Math.sin(this.angle) * SENSOR_DIST);
     const R = getPh(grid, this.x + Math.cos(this.angle + SENSOR_ANGLE) * SENSOR_DIST,
-                          this.y + Math.sin(this.angle + SENSOR_ANGLE) * SENSOR_DIST);
-    if      (C > L && C > R) { /* straight */ }
-    else if (L > R)            this.angle -= this.turnSpd;
-    else if (R > L)            this.angle += this.turnSpd;
+      this.y + Math.sin(this.angle + SENSOR_ANGLE) * SENSOR_DIST);
+    if (C > L && C > R) { /* straight */ }
+    else if (L > R) this.angle -= this.turnSpd;
+    else if (R > L) this.angle += this.turnSpd;
   }
 
   /* ============================
      SPECIES A — Nomads (Boids)
      ============================ */
   updateA(nearby) {
-    const FIGHT_RADIUS  = 18;
-    const FLOCK_RADIUS  = 60;
-    const SEP_RADIUS    = 12;
+    const FIGHT_RADIUS = 18;
+    const FLOCK_RADIUS = 110; // increased so groups form across larger area
+    const SEP_RADIUS = 12;
 
     let sepX = 0, sepY = 0;
     let alignX = 0, alignY = 0;
@@ -184,12 +204,26 @@ class Ant {
       const dy = other.y - this.y;
       const d2 = dx * dx + dy * dy;
 
+      // Flee from cursor light
+      if (cursorActive) {
+        const cdx = this.x - cursorX, cdy = this.y - cursorY;
+        const cd = Math.hypot(cdx, cdy);
+        if (cd < CURSOR_REPEL_RADIUS && cd > 1e-6) {
+          const awayAng = Math.atan2(cdy, cdx);
+          const s = (1 - cd / CURSOR_REPEL_RADIUS) * CURSOR_REPEL_STRENGTH;
+          this.steerTo(awayAng, Math.max(0.06, s));
+          // boost velocity away a bit so they scatter
+          this.vx += Math.cos(awayAng) * 0.6;
+          this.vy += Math.sin(awayAng) * 0.6;
+        }
+      }
+
       if (other.species !== 'A') {
         // Fight
         const fd = Math.sqrt(d2);
-        if (fd < FIGHT_RADIUS) {
+        if (fd < FIGHT_RADIUS && Math.random() < FIGHT_CHANCE) {
           other.hp -= this.dmg * 0.016;
-          this.hp  -= other.dmg * 0.016;
+          this.hp -= other.dmg * 0.016;
         }
         // Steer towards enemies
         if (fd < 120) { enemyX += dx; enemyY += dy; hasEnemy = true; }
@@ -199,15 +233,15 @@ class Ant {
           sepX -= dx; sepY -= dy;
         } else if (d2 < FLOCK_RADIUS * FLOCK_RADIUS) {
           alignX += other.vx; alignY += other.vy;
-          cohX += other.x;   cohY += other.y;
+          cohX += other.x; cohY += other.y;
           cohN++;
         }
       }
     }
 
-    // Apply boids forces
-    const wx = this.vx + sepX * 0.04 + alignX * 0.02 + (cohN ? (cohX / cohN - this.x) * 0.005 : 0) + (hasEnemy ? enemyX * 0.02 : 0);
-    const wy = this.vy + sepY * 0.04 + alignY * 0.02 + (cohN ? (cohY / cohN - this.y) * 0.005 : 0) + (hasEnemy ? enemyY * 0.02 : 0);
+    // Apply boids forces (stronger alignment & cohesion to encourage bigger flocks)
+    const wx = this.vx + sepX * 0.04 + alignX * 0.04 + (cohN ? (cohX / cohN - this.x) * 0.02 : 0) + (hasEnemy ? enemyX * 0.02 : 0);
+    const wy = this.vy + sepY * 0.04 + alignY * 0.04 + (cohN ? (cohY / cohN - this.y) * 0.02 : 0) + (hasEnemy ? enemyY * 0.02 : 0);
     const len = Math.sqrt(wx * wx + wy * wy) || 1;
     this.vx = (wx / len) * this.speed;
     this.vy = (wy / len) * this.speed;
@@ -219,12 +253,17 @@ class Ant {
       const f = foods[i];
       const dx = f.x - this.x, dy = f.y - this.y;
       if (dx * dx + dy * dy < f.radius * f.radius) {
-        f.radius -= 0.3;
+        f.radius -= 0.25;  // slower consumption so food lasts longer
         if (f.radius <= 0) foods.splice(i, 1);
-        // Mitosis
-        if (Math.random() < 0.006) spawnAnt('A', this.x, this.y);
+        // Mitosis — army ants reproduce quickly when fed
+        if (Math.random() < 0.012) spawnAnt('A', this.x, this.y);
       }
     }
+
+    // Leave a trail pheromone so others can follow and form large columns
+    paintTrail(this.x, this.y, 200);
+    // Sense trail and bias movement slightly toward stronger values
+    this.senseAndSteer(phTrail);
 
     this.moveAndBounce();
   }
@@ -235,14 +274,27 @@ class Ant {
   updateB(nearby) {
     const FIGHT_RADIUS = 16;
 
+    // Flee from cursor light (gentler than A)
+    if (cursorActive) {
+      const cdx = this.x - cursorX, cdy = this.y - cursorY;
+      const cd = Math.hypot(cdx, cdy);
+      if (cd < CURSOR_REPEL_RADIUS && cd > 1e-6) {
+        const awayAng = Math.atan2(cdy, cdx);
+        const s = (1 - cd / CURSOR_REPEL_RADIUS) * 0.6;
+        this.steerTo(awayAng, Math.max(0.04, s));
+        this.vx += Math.cos(awayAng) * 0.4;
+        this.vy += Math.sin(awayAng) * 0.4;
+      }
+    }
+
     // Combat: engage any non-B within range
     for (const other of nearby) {
       if (other === this || other.species === 'B') continue;
       const dx = other.x - this.x, dy = other.y - this.y;
       const d = Math.sqrt(dx * dx + dy * dy);
-      if (d < FIGHT_RADIUS) {
+      if (d < FIGHT_RADIUS && Math.random() < FIGHT_CHANCE) {
         other.hp -= this.dmg * 0.016;
-        this.hp  -= other.dmg * 0.016;
+        this.hp -= other.dmg * 0.016;
       }
     }
 
@@ -304,23 +356,35 @@ class Ant {
      SPECIES C — Opportunists
      ============================ */
   updateC(nearby) {
-    const FIGHT_RADIUS  = 14;
-    const FLEE_RADIUS   = 80;
-    const FOOD_RADAR    = 140;
+    const FIGHT_RADIUS = 14;
+    const FLEE_RADIUS = 90;
+    const FOOD_RADAR = 160;
+
+    // Flee from cursor light (merge with other fleeing behaviour)
+    if (cursorActive) {
+      const cdx = this.x - cursorX, cdy = this.y - cursorY;
+      const cd = Math.hypot(cdx, cdy);
+      if (cd < CURSOR_REPEL_RADIUS && cd > 1e-6) {
+        const awayAng = Math.atan2(cdy, cdx);
+        const s = (1 - cd / CURSOR_REPEL_RADIUS) * 0.7;
+        this.steerTo(awayAng, Math.max(0.05, s));
+        this.vx += Math.cos(awayAng) * 0.45;
+        this.vy += Math.sin(awayAng) * 0.45;
+      }
+    }
 
     let fleeX = 0, fleeY = 0, needsFlee = false;
-    let closestFood = null, closestFoodDist = Infinity;
 
     for (const other of nearby) {
       if (other === this) continue;
       const dx = other.x - this.x, dy = other.y - this.y;
-      const d  = Math.sqrt(dx * dx + dy * dy);
+      const d = Math.sqrt(dx * dx + dy * dy);
 
       if (other.species !== 'C') {
         // Fight (but weakly)
-        if (d < FIGHT_RADIUS) {
+        if (d < FIGHT_RADIUS && Math.random() < FIGHT_CHANCE) {
           other.hp -= this.dmg * 0.016;
-          this.hp  -= other.dmg * 0.016;
+          this.hp -= other.dmg * 0.016;
         }
         // Flee!
         if (d < FLEE_RADIUS) {
@@ -334,12 +398,37 @@ class Ant {
     if (needsFlee) {
       // Sprint away
       const fleeDist = Math.sqrt(fleeX * fleeX + fleeY * fleeY) || 1;
-      this.steerTo(Math.atan2(fleeY / fleeDist, fleeX / fleeDist), 0.35);
+      this.steerTo(Math.atan2(fleeY / fleeDist, fleeX / fleeDist), 0.4);
+      this.angle += (Math.random() - 0.5) * (this.wander * 0.3);
+      this.moveAndBounce();
+      return; // skip foraging while fleeing
+    }
+
+    let movedToTarget = false;
+
+    if (this.hasFood) {
+      // Returning food to nestC
+      this.foodEnergy = Math.max(0, this.foodEnergy - 0.2);
+
+      const dx = nestC.x - this.x, dy = nestC.y - this.y;
+      const d = Math.sqrt(dx * dx + dy * dy);
+      if (d < nestC.radius) {
+        this.hasFood = false;
+        this.homeEnergy = 255;
+        this.angle += Math.PI;
+        movedToTarget = true;
+        // Spawn new ant as reward
+        if (Math.random() < 0.25) spawnAnt('C', nestC.x, nestC.y);
+      } else if (d < 120) {
+        this.steerTo(Math.atan2(dy, dx), 0.28);
+        movedToTarget = true;
+      }
     } else {
-      // Radar: look for closest food
+      // Foraging: radar look for closest food
+      let closestFood = null, closestFoodDist = Infinity;
       for (const f of foods) {
         const dx = f.x - this.x, dy = f.y - this.y;
-        const d  = Math.sqrt(dx * dx + dy * dy);
+        const d = Math.sqrt(dx * dx + dy * dy);
         if (d < FOOD_RADAR && d < closestFoodDist) {
           closestFoodDist = d;
           closestFood = f;
@@ -347,22 +436,26 @@ class Ant {
       }
 
       if (closestFood) {
-        this.steerTo(Math.atan2(closestFood.y - this.y, closestFood.x - this.x), 0.25);
-        // Eat it
-        const i = foods.indexOf(closestFood);
+        this.steerTo(Math.atan2(closestFood.y - this.y, closestFood.x - this.x), 0.28);
+        movedToTarget = true;
         if (closestFoodDist < closestFood.radius) {
-          closestFood.radius -= 0.4;
+          closestFood.radius -= 0.35;
+          const i = foods.indexOf(closestFood);
           if (closestFood.radius <= 0 && i !== -1) foods.splice(i, 1);
-          // Mitosis
-          if (Math.random() < 0.005) spawnAnt('C', this.x, this.y);
+          // Pick it up and head home
+          this.hasFood = true;
+          this.foodEnergy = 255;
+          this.angle += Math.PI;
         }
-      } else {
-        // Erratic wander
-        this.angle += (Math.random() - 0.5) * this.wander;
       }
     }
 
-    this.angle += (Math.random() - 0.5) * (this.wander * 0.3);
+    if (!movedToTarget) {
+      // Erratic wander
+      this.angle += (Math.random() - 0.5) * this.wander;
+    }
+
+    this.angle += (Math.random() - 0.5) * (this.wander * 0.25);
     this.moveAndBounce();
   }
 
@@ -370,9 +463,9 @@ class Ant {
   moveAndBounce() {
     this.x += Math.cos(this.angle) * this.speed;
     this.y += Math.sin(this.angle) * this.speed;
-    if (this.x < 0)     { this.x = 0;     this.angle = Math.PI - this.angle; }
-    else if (this.x > width)  { this.x = width;  this.angle = Math.PI - this.angle; }
-    if (this.y < 0)     { this.y = 0;     this.angle = -this.angle; }
+    if (this.x < 0) { this.x = 0; this.angle = Math.PI - this.angle; }
+    else if (this.x > width) { this.x = width; this.angle = Math.PI - this.angle; }
+    if (this.y < 0) { this.y = 0; this.angle = -this.angle; }
     else if (this.y > height) { this.y = height; this.angle = -this.angle; }
   }
 
@@ -407,18 +500,19 @@ function spawnAnt(species, x, y) {
 
 function initAnts() {
   ants = [];
-  // Species A — spawn scattered across the screen
+  // Species A — spawn scattered across the center
   for (let i = 0; i < ANTS_PER_SPECIES; i++) {
     spawnAnt('A', Math.random() * width * 0.6 + width * 0.1, Math.random() * height * 0.6 + height * 0.1);
   }
   // Species B — spawn at their nest (bottom-right)
   for (let i = 0; i < ANTS_PER_SPECIES; i++) {
     spawnAnt('B', nest.x + (Math.random() - 0.5) * nest.radius,
-                  nest.y + (Math.random() - 0.5) * nest.radius);
+      nest.y + (Math.random() - 0.5) * nest.radius);
   }
-  // Species C — spawn top-left
+  // Species C — spawn at nestC (top-left)
   for (let i = 0; i < ANTS_PER_SPECIES; i++) {
-    spawnAnt('C', Math.random() * width * 0.3 + 20, Math.random() * height * 0.3 + 20);
+    spawnAnt('C', nestC.x + (Math.random() - 0.5) * nestC.radius,
+      nestC.y + (Math.random() - 0.5) * nestC.radius);
   }
 }
 
@@ -427,7 +521,7 @@ function initAnts() {
 ═══════════════════════════════════════════════ */
 function animate() {
   // Fade / trail
-  ctx.fillStyle = 'rgba(13, 13, 13, 0.07)';
+  ctx.fillStyle = 'rgba(1, 11, 44, 0.13)'; // faster fade = no fish tails
   ctx.fillRect(0, 0, width, height);
 
   // Decay pheromones
@@ -436,20 +530,30 @@ function animate() {
     phHome[i] *= DECAY_HOME;
     phFood[i] *= DECAY_FOOD;
     phTerr[i] *= DECAY_TERR;
+    phTrail[i] *= DECAY_TRAIL;
   }
 
-  // Draw nest (Species B)
-  ctx.fillStyle   = 'rgba(40, 60, 120, 0.45)';
+  // Draw nest (Species B — blue, bottom-right)
+  ctx.fillStyle = 'rgba(40, 60, 120, 0.45)';
   ctx.strokeStyle = 'rgba(80, 130, 255, 0.7)';
-  ctx.lineWidth   = 2;
+  ctx.lineWidth = 2;
   ctx.beginPath();
   ctx.arc(nest.x, nest.y, nest.radius, 0, Math.PI * 2);
   ctx.fill();
   ctx.stroke();
 
+  // Draw nestC (Species C — yellow, top-left)
+  ctx.fillStyle = 'rgba(80, 70, 10, 0.45)';
+  ctx.strokeStyle = 'rgba(255, 220, 50, 0.7)';
+  ctx.lineWidth = 2;
+  ctx.beginPath();
+  ctx.arc(nestC.x, nestC.y, nestC.radius, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.stroke();
+
   // Draw food
   for (const f of foods) {
-    ctx.fillStyle = 'rgba(100, 255, 100, 0.55)';
+    ctx.fillStyle = 'rgba(255, 190, 90, 0.58)';
     ctx.beginPath();
     ctx.arc(f.x, f.y, f.radius, 0, Math.PI * 2);
     ctx.fill();
@@ -462,10 +566,21 @@ function animate() {
   // Update ants
   for (const ant of ants) {
     const nearby = getNearby(ant.x, ant.y);
-    if      (ant.species === 'A') ant.updateA(nearby);
+    if (ant.species === 'A') ant.updateA(nearby);
     else if (ant.species === 'B') ant.updateB(nearby);
-    else                          ant.updateC(nearby);
+    else ant.updateC(nearby);
     ant.draw();
+  }
+
+  // Draw cursor glow overlay (on top of ants)
+  if (cursorActive) {
+    const r = CURSOR_GLOW_RADIUS;
+    const g = ctx.createRadialGradient(cursorX, cursorY, 0, cursorX, cursorY, r);
+    g.addColorStop(0, 'rgba(255, 245, 210, 0.45)');
+    g.addColorStop(0.4, 'rgba(255, 220, 140, 0.22)');
+    g.addColorStop(1, 'rgba(255, 220, 140, 0)');
+    ctx.fillStyle = g;
+    ctx.fillRect(cursorX - r, cursorY - r, r * 2, r * 2);
   }
 
   // Cull dead ants
@@ -480,31 +595,56 @@ function animate() {
    RESIZE
 ═══════════════════════════════════════════════ */
 window.addEventListener('resize', () => {
-  width  = window.innerWidth;
+  width = window.innerWidth;
   height = window.innerHeight;
-  canvas.width  = width;
+  canvas.width = width;
   canvas.height = height;
 
-  nest.x = width  - 100;
+  nest.x = width - 100;
   nest.y = height - 100;
+  // nestC stays top-left, no update needed
 
-  gridW   = Math.ceil(width  / GRID_SCALE);
-  gridH   = Math.ceil(height / GRID_SCALE);
-  phHome  = new Float32Array(gridW * gridH);
-  phFood  = new Float32Array(gridW * gridH);
-  phTerr  = new Float32Array(gridW * gridH);
+  gridW = Math.ceil(width / GRID_SCALE);
+  gridH = Math.ceil(height / GRID_SCALE);
+  phHome = new Float32Array(gridW * gridH);
+  phFood = new Float32Array(gridW * gridH);
+  phTerr = new Float32Array(gridW * gridH);
+  phTrail = new Float32Array(gridW * gridH);
 
-  spatialCols = Math.ceil(width  / SPATIAL_CELL);
+  spatialCols = Math.ceil(width / SPATIAL_CELL);
   spatialRows = Math.ceil(height / SPATIAL_CELL);
 
-  ctx.fillStyle = '#0d0d0d';
+  ctx.fillStyle = '#010b2c';
   ctx.fillRect(0, 0, width, height);
 });
+
+// Track pointer on the canvas and translate to canvas coordinates
+canvas.addEventListener('pointermove', (e) => {
+  const r = canvas.getBoundingClientRect();
+  const sx = canvas.width / r.width;
+  const sy = canvas.height / r.height;
+  cursorX = (e.clientX - r.left) * sx;
+  cursorY = (e.clientY - r.top) * sy;
+  cursorActive = true;
+});
+canvas.addEventListener('pointerleave', () => { cursorActive = false; });
+
+// Also listen on document so cursor glows even when the overlay content captures the pointer
+document.addEventListener('pointermove', (e) => {
+  const r = canvas.getBoundingClientRect();
+  const sx = canvas.width / r.width;
+  const sy = canvas.height / r.height;
+  cursorX = (e.clientX - r.left) * sx;
+  cursorY = (e.clientY - r.top) * sy;
+  cursorActive = true;
+});
+document.addEventListener('pointerleave', () => { cursorActive = false; });
+window.addEventListener('blur', () => { cursorActive = false; });
 
 /* ═══════════════════════════════════════════════
    START
 ═══════════════════════════════════════════════ */
-ctx.fillStyle = '#0d0d0d';
+ctx.fillStyle = '#010b2c';
 ctx.fillRect(0, 0, width, height);
 rebuildSpatial();
 initAnts();

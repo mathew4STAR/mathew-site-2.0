@@ -4,8 +4,6 @@
  *  Part B: 3-DOF robot arm
  * ═══════════════════════════════════════════════════════════════ */
 
-let globalScale = 1.0;
-
 /* ──────────────────────────────────────────────────────────────
  *  PART A  —  Robot Car Footer
  * ────────────────────────────────────────────────────────────── */
@@ -20,9 +18,9 @@ let terrainSeed = Math.random() * 1000;
 let terrainSegs = [];
 let footerW = 0, footerH = 0, footerRect = null;
 
-let CAR_SCALE = 0.55;
-let WHEEL_R = 22 * CAR_SCALE;
-let WHEEL_OFFSETS = [
+const CAR_SCALE = 0.55;
+const WHEEL_R = 22 * CAR_SCALE;
+const WHEEL_OFFSETS = [
   { x: -42 * CAR_SCALE, y: 18 * CAR_SCALE },
   { x: 42 * CAR_SCALE, y: 18 * CAR_SCALE }
 ];
@@ -93,7 +91,7 @@ carWorld.onPreStep = (dt) => {
 
 /* Car post-step: boundary clamping */
 carWorld.onPostStep = () => {
-  const hw = 50 * globalScale, hh = 30 * globalScale;
+  const hw = 50, hh = 30;
   if (carBody.pos.x < hw) { carBody.pos.x = hw; carBody.vel.x = Math.max(carBody.vel.x, 0); }
   if (carBody.pos.x > footerW - hw) { carBody.pos.x = footerW - hw; carBody.vel.x = Math.min(carBody.vel.x, 0); }
   if (carBody.pos.y < hh) { carBody.pos.y = hh; carBody.vel.y = Math.max(carBody.vel.y, 0); }
@@ -106,8 +104,8 @@ function buildTerrain() {
   footerW = footerSection.clientWidth;
   footerH = footerSection.clientHeight;
 
-  const baseY = footerH - 80 * globalScale, amp = 50 * globalScale, margin = 20 * globalScale;
-  const nPts = Math.max(40, Math.ceil(footerW / (22 * globalScale)));
+  const baseY = footerH - 80, amp = 50, margin = 20;
+  const nPts = Math.max(40, Math.ceil(footerW / 22));
   const pts = [];
   for (let i = 0; i <= nPts; i++) {
     const t = i / nPts;
@@ -160,9 +158,9 @@ const armSection = document.getElementById('arm-section');
 const armSvg = document.getElementById('arm-svg');
 
 // Arm configuration
-let LINK_LENGTHS = [220, 180, 110];   // upper arm, forearm, hand (px)
-let LINK_WIDTH = 14;
-let JOINT_RADIUS = 8;
+const LINK_LENGTHS = [220, 180, 110];   // upper arm, forearm, hand (px)
+const LINK_WIDTH = 14;
+const JOINT_RADIUS = 8;
 
 // Arm base position (updated on resize)
 let armBaseX = 0, armBaseY = 0;
@@ -177,7 +175,7 @@ const DEG = Math.PI / 180;
 // Joint limits (relative for elbow/wrist) and passive friction
 const ARM_JOINT_LIMITS = [
   { min: -160 * DEG, max: 160 * DEG },  // shoulder absolute
-  { min: -150 * DEG, max: 150 * DEG },   // elbow relative to shoulder
+  { min: -10 * DEG, max: 150 * DEG },   // elbow relative to shoulder
   { min: -120 * DEG, max: 120 * DEG }   // wrist relative to elbow
 ];
 
@@ -307,7 +305,7 @@ function buildArm() {
   armH = armSection.clientHeight;
   armRect = armSection.getBoundingClientRect();
   armBaseX = armW * 0.75;
-  armBaseY = armH - 60 * globalScale;   // 60px from bottom for pedestal
+  armBaseY = armH - 60;   // 60px from bottom for pedestal
 
   // Clear previous
   armWorld.bodies.length = 0;
@@ -352,36 +350,57 @@ function buildArm() {
   armCursorY = armBaseY - 200;
 }
 
-/* CCD Inverse Kinematics */
-function solveCCD(targetX, targetY, iterations) {
-  const angles = ikAngles.slice();
+/* FABRIK Inverse Kinematics */
+function solveFABRIK(targetX, targetY, iterations) {
+  const base = { x: armBaseX, y: armBaseY };
+  const totalReach = LINK_LENGTHS[0] + LINK_LENGTHS[1] + LINK_LENGTHS[2];
+  const toTargetX = targetX - base.x;
+  const toTargetY = targetY - base.y;
+  const targetDist = Math.hypot(toTargetX, toTargetY);
 
-  for (let iter = 0; iter < iterations; iter++) {
-    for (let i = 2; i >= 0; i--) {
-      const curJoint = getJointPosition(angles, i);
-      const endEffector = getEndEffector(angles);
+  const pts = buildJointPositionsFromAngles(ikAngles);
+  pts[0].x = base.x;
+  pts[0].y = base.y;
 
-      const toEnd = { x: endEffector.x - curJoint.x, y: endEffector.y - curJoint.y };
-      const toTarget = { x: targetX - curJoint.x, y: targetY - curJoint.y };
-
-      const distEnd = Math.hypot(toEnd.x, toEnd.y);
-      const distTarget = Math.hypot(toTarget.x, toTarget.y);
-      if (distEnd < 1e-4 || distTarget < 1e-4) continue;
-
-      const angE = Math.atan2(toEnd.x, -toEnd.y);
-      const angT = Math.atan2(toTarget.x, -toTarget.y);
-      let diff = angT - angE;
-      while (diff > Math.PI) diff -= 2 * Math.PI;
-      while (diff < -Math.PI) diff += 2 * Math.PI;
-
-      angles[i] += diff;
-      clampArmAnglesInPlace(angles);
+  if (targetDist >= totalReach - 1e-6) {
+    const dir = normalizeVec(toTargetX, toTargetY);
+    for (let i = 0; i < 3; i++) {
+      pts[i + 1].x = pts[i].x + dir.x * LINK_LENGTHS[i];
+      pts[i + 1].y = pts[i].y + dir.y * LINK_LENGTHS[i];
     }
+    projectJointLimitsOnPositions(pts);
+  } else {
+    for (let iter = 0; iter < iterations; iter++) {
+      // Forward reaching: end-effector -> target
+      pts[3].x = targetX;
+      pts[3].y = targetY;
+      for (let i = 2; i >= 0; i--) {
+        const dx = pts[i].x - pts[i + 1].x;
+        const dy = pts[i].y - pts[i + 1].y;
+        const dir = normalizeVec(dx, dy);
+        pts[i].x = pts[i + 1].x + dir.x * LINK_LENGTHS[i];
+        pts[i].y = pts[i + 1].y + dir.y * LINK_LENGTHS[i];
+      }
 
-    const finalEff = getEndEffector(angles);
-    if (Math.hypot(finalEff.x - targetX, finalEff.y - targetY) < 0.75) break;
+      // Backward reaching: base fixed
+      pts[0].x = base.x;
+      pts[0].y = base.y;
+      for (let i = 0; i < 3; i++) {
+        const dx = pts[i + 1].x - pts[i].x;
+        const dy = pts[i + 1].y - pts[i].y;
+        const dir = normalizeVec(dx, dy);
+        pts[i + 1].x = pts[i].x + dir.x * LINK_LENGTHS[i];
+        pts[i + 1].y = pts[i].y + dir.y * LINK_LENGTHS[i];
+      }
+
+      projectJointLimitsOnPositions(pts);
+
+      if (Math.hypot(pts[3].x - targetX, pts[3].y - targetY) < 0.75) break;
+    }
   }
 
+  const angles = buildAnglesFromJointPositions(pts);
+  clampArmAnglesInPlace(angles);
   ikAngles[0] = angles[0];
   ikAngles[1] = angles[1];
   ikAngles[2] = angles[2];
@@ -457,13 +476,13 @@ function renderArm() {
   for (let i = 0; i <= 3; i++) {
     const p = positions[i];
     const cls = i === 3 ? 'arm-effector' : 'arm-joint';
-    const r = i === 3 ? 6 * globalScale : JOINT_RADIUS - i * globalScale;
+    const r = i === 3 ? 6 : JOINT_RADIUS - i;
     svg += `<circle cx="${p.x}" cy="${p.y}" r="${r}" class="${cls}"/>`;
   }
 
   // Target indicator
-  svg += `<circle cx="${armCursorX}" cy="${armCursorY}" r="${4 * globalScale}" class="arm-target"/>`;
-  svg += `<circle cx="${armCursorX}" cy="${armCursorY}" r="${12 * globalScale}" class="arm-target-ring"/>`;
+  svg += `<circle cx="${armCursorX}" cy="${armCursorY}" r="4" class="arm-target"/>`;
+  svg += `<circle cx="${armCursorX}" cy="${armCursorY}" r="12" class="arm-target-ring"/>`;
 
   armSvg.innerHTML = svg;
 }
@@ -478,10 +497,10 @@ const navCtx = navCanvas.getContext('2d');
 
 // ── LiDAR configuration ──
 const LIDAR_RAYS = 72;
-let LIDAR_RANGE = 250;
-let ROBOT_R = 14;
-let OBS_PAD = 12;
-let NAV_MAX_SPEED = 160;
+const LIDAR_RANGE = 250;
+const ROBOT_R = 14;
+const OBS_PAD = 12;
+const NAV_MAX_SPEED = 160;
 
 // ── Costmap configuration ──
 const GRID_COLS = 24;            // fixed cell count (cell size scales with section)
@@ -490,7 +509,7 @@ let cellW = 0, cellH = 0;
 const globalCostmap = new Uint8Array(GRID_COLS * GRID_ROWS);  // 0=free → 100=occupied
 
 const LOCAL_GRID = 10;          // 10×10 local grid
-let LOCAL_RANGE = 120;         // px radius around robot
+const LOCAL_RANGE = 120;         // px radius around robot
 const localCostmap = new Uint8Array(LOCAL_GRID * LOCAL_GRID);
 
 // ── A* pathfinding ──
@@ -499,10 +518,10 @@ let lastPathTime = 0;
 const PATH_INTERVAL = 250;       // replan every 250ms
 
 // ── Pure Pursuit ──
-let LOOKAHEAD = 80;            // px lookahead on path
+const LOOKAHEAD = 80;            // px lookahead on path
 
 // ── VFH (local planner) ──
-let REPEL_DIST = 80;
+const REPEL_DIST = 80;
 const REPEL_K = 3.0;
 
 // ── Robot state ──
@@ -606,7 +625,7 @@ function buildNav() {
     });
   }
 
-  navBot.x = 60 * globalScale; navBot.y = navH - 60 * globalScale;
+  navBot.x = 60; navBot.y = navH - 60;
   navBot.vx = 0; navBot.vy = 0;
   navCursorX = navW / 2;
   navCursorY = navH / 2;
@@ -1099,7 +1118,7 @@ function tick(now) {
   const frameDt = Math.min((now - lastTime) / 1000, 0.033);
   lastTime = now;
 
-  solveCCD(armCursorX, armCursorY, 14);
+  solveFABRIK(armCursorX, armCursorY, 14);
   carWorld.step(frameDt);
   armWorld.step(frameDt);
   updateNavRobot(frameDt);
@@ -1159,40 +1178,8 @@ const footerObserver = new IntersectionObserver((entries) => {
 }, { threshold: 0.05 });
 footerObserver.observe(footerSection);
 
-/* ──────────────────────────────────────────────────────────────
- *  DYNAMIC SIZING
- * ────────────────────────────────────────────────────────────── */
-function calcSizes() {
-  const dvh = window.innerHeight / 100;
-  globalScale = Math.max(0.4, Math.min(1.8, dvh / 9.0));
-
-  CAR_SCALE = 0.55 * globalScale;
-  WHEEL_R = 22 * CAR_SCALE;
-  WHEEL_OFFSETS = [
-    { x: -42 * CAR_SCALE, y: 18 * CAR_SCALE },
-    { x: 42 * CAR_SCALE, y: 18 * CAR_SCALE }
-  ];
-
-  LINK_LENGTHS = [220 * globalScale, 180 * globalScale, 110 * globalScale];
-  LINK_WIDTH = 14 * globalScale;
-  JOINT_RADIUS = 8 * globalScale;
-
-  LIDAR_RANGE = 250 * globalScale;
-  ROBOT_R = 14 * globalScale;
-  OBS_PAD = 12 * globalScale;
-  NAV_MAX_SPEED = 160 * globalScale;
-  LOCAL_RANGE = 120 * globalScale;
-  LOOKAHEAD = 80 * globalScale;
-  REPEL_DIST = 80 * globalScale;
-}
-
 /* Resize */
-window.addEventListener('resize', () => { 
-  calcSizes();
-  buildNav(); 
-  buildTerrain(); 
-  buildArm(); 
-});
+window.addEventListener('resize', () => { buildNav(); buildTerrain(); buildArm(); });
 
 /* Mobile Hamburger Logic */
 const hamburgerBtn = document.getElementById('hamburger-btn');
@@ -1202,7 +1189,7 @@ if (hamburgerBtn && navMenu) {
   hamburgerBtn.addEventListener('click', () => {
     navMenu.classList.toggle('open');
   });
-
+  
   navMenu.querySelectorAll('a').forEach(link => {
     link.addEventListener('click', () => {
       navMenu.classList.remove('open');
@@ -1213,9 +1200,8 @@ if (hamburgerBtn && navMenu) {
 /* Boot & Touch Guard */
 document.addEventListener('DOMContentLoaded', () => {
   const isTouchDevice = window.matchMedia("(hover: none) and (pointer: coarse)").matches;
-
+  
   if (!isTouchDevice) {
-    calcSizes();
     buildNav();
     buildTerrain();
     buildArm();
